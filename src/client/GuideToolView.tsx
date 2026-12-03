@@ -1,8 +1,15 @@
 import * as React from 'react'
 import { DisclosureRow, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ToolCallViewProps } from '../types/client.js'
+import type { ClientLocaleService, ToolCallViewProps } from '../types/client.js'
+import { useVisualizerTranslator } from './locales.js'
 
-function extractModuleList(props: ToolCallViewProps): string[] {
+export interface GuideToolViewInjected {
+  readonly localeService?: ClientLocaleService | undefined
+}
+
+export type GuideToolViewProps = ToolCallViewProps & GuideToolViewInjected
+
+function extractModuleList(props: GuideToolViewProps): string[] {
   const fromArgs = props.block.args.value('modules')
   let candidate: unknown = fromArgs
   if (candidate === undefined && props.phase === 'result' && props.block.call?.argsRaw) {
@@ -17,7 +24,7 @@ function extractModuleList(props: ToolCallViewProps): string[] {
   return candidate.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
 }
 
-function extractResultText(props: ToolCallViewProps): string {
+function extractResultText(props: GuideToolViewProps, fallbackError: string): string {
   if (props.phase !== 'result') return ''
   const parts: string[] = []
   for (const item of props.block.content) {
@@ -28,24 +35,25 @@ function extractResultText(props: ToolCallViewProps): string {
   const joined = parts.join('\n').trim()
   if (joined) return joined
   if (props.block.isError) {
-    return props.block.error?.reason ?? '读取可视化指南失败'
+    return props.block.error?.reason ?? fallbackError
   }
   return ''
 }
 
-export function GuideToolView(props: ToolCallViewProps): React.JSX.Element {
+export function GuideToolView(props: GuideToolViewProps): React.JSX.Element {
   const { expanded, toggle } = props.useDisclosure()
+  const t = useVisualizerTranslator(props.localeService)
   const modules = extractModuleList(props)
-  const guideText = extractResultText(props)
+  const guideText = extractResultText(props, t('guide.error'))
 
   const isRunning = props.phase === 'preparing' || props.phase === 'start'
   const isError = props.phase === 'result' && props.block.isError
 
   const title = isRunning
-    ? '读取可视化指南中...'
+    ? t('guide.preparing')
     : isError
-      ? '读取可视化指南失败'
-      : '已读取可视化指南'
+      ? t('guide.error')
+      : t('guide.done')
 
   const moduleTags = modules.length > 0 ? (
     <span className="dsh-visualizer-guide-tags">

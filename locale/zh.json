@@ -2,5 +2,17 @@
   "meta": {
     "title": "内联可视化组件",
     "description": "在对话中以隔离沙箱渲染 SVG 示意图、交互式组件、Chart.js 图表与 D3 可视化视图。"
+  },
+  "guide": {
+    "preparing": "读取可视化指南中...",
+    "done": "已读取可视化指南",
+    "error": "读取可视化指南失败"
+  },
+  "widget": {
+    "defaultTitle": "内联可视化组件",
+    "preparing": "正在生成可视化组件",
+    "done": "已生成可视化组件",
+    "stopped": "已停止生成可视化组件",
+    "error": "生成可视化组件失败"
   }
 }

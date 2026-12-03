@@ -21,6 +21,8 @@ async function loadClientModulesForTest() {
         export * from './src/client/widget-theme.ts';
         export * from './src/client/widget-images.ts';
         export * from './src/client/widget-html.ts';
+        export * from './src/client/turn-widgets.ts';
+        export * from './src/widget-record.ts';
       `,
       resolveDir: rootDir,
       loader: 'ts',
@@ -156,7 +158,117 @@ test('Host tools pass DSH JSON Schema validation and enforce compact outputs', a
   assert.deepEqual(renderedBlocks, [{ type: 'text', text: 'Rendered widget: Architecture Diagram' }])
 })
 
-test('Client bundle adheres to __ModuleLoader__ wrapper and PLATFORM_MODULES externals', async () => {
+test('Host render_widget emits durable plugin:visualizer/widget event when session is available', async () => {
+  const hostMod = await import(new URL('../lib/index.js', import.meta.url).href)
+
+  // 1. Session event-log fallback resolution (turn/start without turn/end)
+  const registeredTools = []
+  hostMod.apply({
+    tools: {
+      register(def) {
+        registeredTools.push(def)
+        return () => {}
+      },
+    },
+  })
+  const renderWidget = registeredTools.find((t) => t.name === 'render_widget')
+  assert.ok(renderWidget)
+
+  const appended = []
+  const mockSessionWithOpenTurn = {
+    header: { cwd: '/workspace/demo' },
+    snapshotEvents() {
+      return [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'turn/end', data: { turn: 1 } },
+        { type: 'turn/start', data: { turn: 3 } },
+      ]
+    },
+    append(type, data) {
+      appended.push({ type, data })
+    },
+  }
+
+  const res = await renderWidget.execute(
+    { title: '  Revenue Trend  ', widget_code: '<div>chart</div>' },
+    {
+      signal: new AbortController().signal,
+      callId: 'call_rev_1',
+      agent: { session: mockSessionWithOpenTurn },
+    },
+  )
+  assert.deepEqual(res, { ok: true, title: 'Revenue Trend' })
+  assert.equal(appended.length, 1)
+  assert.equal(appended[0].type, hostMod.PLUGIN_WIDGET_EVENT_TYPE)
+  assert.equal(hostMod.PLUGIN_WIDGET_EVENT_TYPE, 'plugin:visualizer/widget')
+  assert.equal(hostMod.isVisualizerWidgetRecord(appended[0].data), true)
+  assert.equal(typeof appended[0].data.id, 'string')
+  assert.ok(appended[0].data.id.length > 0)
+  assert.equal(appended[0].data.turn, 3)
+  assert.equal(appended[0].data.callId, 'call_rev_1')
+  assert.equal(appended[0].data.title, 'Revenue Trend')
+  assert.equal(appended[0].data.widget_code, '<div>chart</div>')
+  assert.equal(appended[0].data.cwd, '/workspace/demo')
+
+  // Validation failures must not append session events.
+  await assert.rejects(
+    () =>
+      renderWidget.execute(
+        { title: '   ', widget_code: '<div>chart</div>' },
+        { signal: new AbortController().signal, agent: { session: mockSessionWithOpenTurn } },
+      ),
+    ToolArgsError,
+  )
+  assert.equal(appended.length, 1)
+
+  // 2. Host context `agents.turnBoundaryOf(session)` resolution + unique widget ids
+  const agentTools = []
+  hostMod.apply({
+    get(serviceName) {
+      if (serviceName === 'agents') {
+        return {
+          turnBoundaryOf() {
+            return { openTurnStartSeq: 42, lastTurn: 7 }
+          },
+        }
+      }
+      return undefined
+    },
+    tools: {
+      register(def) {
+        agentTools.push(def)
+        return () => {}
+      },
+    },
+  })
+  const agentRenderWidget = agentTools.find((t) => t.name === 'render_widget')
+  const agentAppended = []
+  const closedMockSession = {
+    snapshotEvents() {
+      return [
+        { type: 'turn/start', data: { turn: 7 } },
+        { type: 'turn/end', data: { turn: 7 } },
+      ]
+    },
+    append(type, data) {
+      agentAppended.push({ type, data })
+    },
+  }
+  await agentRenderWidget.execute(
+    { title: 'First', widget_code: '<svg id="a"></svg>' },
+    { signal: new AbortController().signal, agent: { session: closedMockSession } },
+  )
+  await agentRenderWidget.execute(
+    { title: 'Second', widget_code: '<svg id="b"></svg>' },
+    { signal: new AbortController().signal, agent: { session: closedMockSession } },
+  )
+  assert.equal(agentAppended.length, 2)
+  assert.equal(agentAppended[0].data.turn, 7)
+  assert.equal(agentAppended[1].data.turn, 7)
+  assert.notEqual(agentAppended[0].data.id, agentAppended[1].data.id)
+})
+
+test('Client bundle registers turnTail renderer, compact status row, and conversation event definition', async () => {
   const clientBundle = await readFile(resolve(rootDir, 'lib/client.js'), 'utf8')
   const registeredFactories = []
   const requiredExternals = new Set()
@@ -192,9 +304,13 @@ test('Client bundle adheres to __ModuleLoader__ wrapper and PLATFORM_MODULES ext
   assert.equal(registeredFactories.length, 1)
   assert.equal(registeredFactories[0].id, 'dsh-plugin-visualizer')
 
+  const DisclosureRowSymbol = Symbol.for('test.DisclosureRow')
+  const IconLayersSymbol = Symbol.for('test.IconLayersOutlineRegular')
+  const IconEyeSymbol = Symbol.for('test.IconEyeOutlineRegular')
+
   const fakePlatform = {
     react: {
-      createElement: () => null,
+      createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
       useMemo: (fn) => fn(),
       useState: (init) => [init, () => {}],
       useRef: (init) => ({ current: init }),
@@ -202,13 +318,14 @@ test('Client bundle adheres to __ModuleLoader__ wrapper and PLATFORM_MODULES ext
       useCallback: (fn) => fn,
     },
     'react/jsx-runtime': {
-      jsx: () => null,
-      jsxs: () => null,
+      jsx: (type, props) => ({ type, props }),
+      jsxs: (type, props) => ({ type, props }),
       Fragment: Symbol.for('react.fragment'),
     },
     '@deepseek-ai/dsh-client-ui-primitives': {
-      DisclosureRow: () => null,
-      IconLayersOutlineRegular: () => null,
+      DisclosureRow: DisclosureRowSymbol,
+      IconLayersOutlineRegular: IconLayersSymbol,
+      IconEyeOutlineRegular: IconEyeSymbol,
     },
   }
 
@@ -226,9 +343,12 @@ test('Client bundle adheres to __ModuleLoader__ wrapper and PLATFORM_MODULES ext
     'react/jsx-runtime',
   ])
   assert.equal(exports.name, 'dsh-plugin-visualizer')
-  assert.deepEqual([...exports.inject], ['slots', 'sessions'])
+  assert.deepEqual([...exports.inject], ['slots', 'sessions', 'uiConversation'])
 
   const slotRegistrations = []
+  const injectedSlots = []
+  const registeredEventDefinitions = []
+  const registeredLocaleDicts = []
   const sentPrompts = []
   const effectCleanups = []
 
@@ -237,8 +357,33 @@ test('Client bundle adheres to __ModuleLoader__ wrapper and PLATFORM_MODULES ext
       effectCleanups.push(fn())
       return () => {}
     },
+    get(serviceName) {
+      if (serviceName === 'remote') {
+        return { $host: { home: '/home/tester' } }
+      }
+      if (serviceName === 'locale') {
+        return {
+          getSnapshot: () => ({ active: 'zh' }),
+          register: (ns, dicts) => {
+            registeredLocaleDicts.push({ ns, dicts })
+            return () => {}
+          },
+          bind: () => (key) => registeredLocaleDicts[0]?.dicts?.zh?.[key] ?? key,
+        }
+      }
+      return undefined
+    },
+    uiConversation: {
+      events: {
+        register(def) {
+          registeredEventDefinitions.push(def)
+          return () => {}
+        },
+      },
+    },
     slots: {
-      inject(_slotName, setup) {
+      inject(slotName, setup) {
+        injectedSlots.push(slotName)
         for (const dispose of setup()) {
           assert.equal(typeof dispose, 'function')
         }
@@ -267,13 +412,174 @@ test('Client bundle adheres to __ModuleLoader__ wrapper and PLATFORM_MODULES ext
     },
   })
 
-  assert.equal(slotRegistrations.length, 2)
-  assert.equal(slotRegistrations[0].opts.key, 'visualizer_read_me')
-  assert.equal(slotRegistrations[1].opts.key, 'render_widget')
+  assert.equal(registeredEventDefinitions.length, 1)
+  assert.equal(registeredEventDefinitions[0].kind, 'visualizer')
+  assert.equal(registeredLocaleDicts.length, 1)
+  assert.equal(registeredLocaleDicts[0].ns, 'visualizer')
+  assert.deepEqual(injectedSlots, ['conversation.chat.turnTail', 'tool.call.toolview'])
+  assert.equal(slotRegistrations.length, 3)
 
-  const injected = slotRegistrations[1].opts.inject('sess-42')
-  await injected.sendPrompt('Analyze bottleneck')
+  const turnTailReg = slotRegistrations.find((r) => r.opts.name === 'conversation.chat.turnTail')
+  const guideReg = slotRegistrations.find((r) => r.opts.key === 'visualizer_read_me')
+  const widgetRowReg = slotRegistrations.find((r) => r.opts.key === 'render_widget')
+  assert.ok(turnTailReg && guideReg && widgetRowReg)
+  assert.equal(turnTailReg.opts.id, 'dsh-plugin-visualizer')
+
+  const tailInjected = turnTailReg.opts.inject('sess-42')
+  assert.equal(tailInjected.home, '/home/tester')
+  await tailInjected.sendPrompt('Analyze bottleneck')
   assert.deepEqual(sentPrompts, [{ sessionId: 'sess-42', text: 'Analyze bottleneck' }])
+
+  // Verify conversation event projection (turn/start -> widget update -> deduplication -> buildLocationData)
+  const def = registeredEventDefinitions[0]
+  const startEvent = { type: 'turn/start', seq: 1, time: 100, data: { turn: 2 } }
+  assert.deepEqual({ ...def.match(startEvent) }, { id: '2', role: 'start' })
+  let turnState = def.start({ id: '2' }, { event: startEvent })
+
+  const widgetEvent1 = {
+    type: 'plugin:visualizer/widget',
+    seq: 2,
+    time: 101,
+    ignorable: true,
+    data: { id: 'w-1', turn: 2, title: 'Traffic Trend', widget_code: '<svg id="one"></svg>' },
+  }
+  const widgetEventMalformed = {
+    type: 'plugin:visualizer/widget',
+    seq: 3,
+    time: 102,
+    ignorable: true,
+    data: { id: 'bad', title: 'Missing turn', widget_code: '<svg></svg>' },
+  }
+  assert.deepEqual({ ...def.match(widgetEvent1) }, { id: '2', role: 'update' })
+  assert.equal(def.match(widgetEventMalformed), null)
+
+  turnState = def.update({ id: '2', state: turnState }, { event: widgetEvent1 })
+  // Duplicate id should be ignored.
+  turnState = def.update({ id: '2', state: turnState }, { event: widgetEvent1 })
+  assert.equal(turnState.widgets.length, 1)
+
+  const locData1 = def.buildLocationData({ id: '2', state: turnState }, 'turn', undefined)
+  assert.equal(locData1.kind, 'turn')
+  assert.equal(locData1.turn, 2)
+  assert.equal(locData1.key, 'visualizer')
+  assert.equal(locData1.value.length, 1)
+  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'turn', locData1), locData1)
+  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'step', undefined), null)
+
+  // Verify WidgetToolView renders a compact DisclosureRow status bar (no iframe)
+  const widgetRowInjected = widgetRowReg.opts.inject('sess-42')
+  const makeArgs = (titleVal) => ({
+    has: (k) => k === 'title',
+    complete: () => true,
+    text: (k) => (k === 'title' ? titleVal : undefined),
+    value: (k) => (k === 'title' ? titleVal : undefined),
+    keys: () => ['title'],
+    closed: () => false,
+  })
+
+  const preparingTree = widgetRowReg.component({
+    ...widgetRowInjected,
+    useDisclosure: () => ({ expanded: false, setExpanded: () => {}, toggle: () => {} }),
+    callId: 'c1',
+    toolName: 'render_widget',
+    phase: 'preparing',
+    block: { phase: 'preparing', callId: 'c1', name: 'render_widget', turn: 2, step: 1, time: 1, args: makeArgs('Sales Chart') },
+  })
+  assert.equal(preparingTree.type, DisclosureRowSymbol)
+  assert.equal(preparingTree.props.running, true)
+  assert.equal(preparingTree.props.expandable, false)
+  assert.equal(preparingTree.props.title, '正在生成可视化组件')
+  assert.equal(preparingTree.props.collapsedContent.props.children, 'Sales Chart')
+
+  const settledRowTree = widgetRowReg.component({
+    ...widgetRowInjected,
+    useDisclosure: () => ({ expanded: false, setExpanded: () => {}, toggle: () => {} }),
+    callId: 'c1',
+    toolName: 'render_widget',
+    phase: 'result',
+    block: {
+      kind: 'tool-result',
+      seq: 5,
+      time: 2,
+      callId: 'c1',
+      name: 'render_widget',
+      args: makeArgs(undefined),
+      call: { name: 'render_widget', argsRaw: JSON.stringify({ title: 'Sales Chart', widget_code: '<svg/>' }) },
+      content: [{ type: 'text', text: 'Rendered widget: Sales Chart' }],
+      isError: false,
+    },
+  })
+  assert.equal(settledRowTree.type, DisclosureRowSymbol)
+  assert.equal(settledRowTree.props.running, false)
+  assert.equal(settledRowTree.props.expandable, false)
+  assert.equal(settledRowTree.props.title, '已生成可视化组件')
+  assert.equal(settledRowTree.props.collapsedContent.props.children, 'Sales Chart')
+
+  const errorRowTree = widgetRowReg.component({
+    ...widgetRowInjected,
+    useDisclosure: () => ({ expanded: true, setExpanded: () => {}, toggle: () => {} }),
+    callId: 'c2',
+    toolName: 'render_widget',
+    phase: 'result',
+    block: {
+      kind: 'tool-result',
+      seq: 6,
+      time: 3,
+      callId: 'c2',
+      name: 'render_widget',
+      args: makeArgs('Broken Chart'),
+      call: null,
+      content: [],
+      isError: true,
+      error: { name: 'ToolArgsError', code: 'TOOL_ARGS_INVALID', reason: 'widget_code must be non-empty' },
+    },
+  })
+  assert.equal(errorRowTree.type, DisclosureRowSymbol)
+  assert.equal(errorRowTree.props.running, false)
+  assert.equal(errorRowTree.props.expandable, true)
+  assert.equal(errorRowTree.props.title, '生成可视化组件失败')
+  assert.equal(errorRowTree.props.children.props.children.props.children, 'widget_code must be non-empty')
+
+  // Verify VisualizerTurnTail renders null for empty turns and full-width sandbox iframes when present
+  const emptyTail = turnTailReg.component({
+    ...tailInjected,
+    sessionId: 'sess-42',
+    seq: 10,
+    openFile: () => {},
+    turn: { data: { get: () => [] } },
+  })
+  assert.equal(emptyTail, null)
+
+  const populatedTail = turnTailReg.component({
+    ...tailInjected,
+    sessionId: 'sess-42',
+    seq: 10,
+    openFile: () => {},
+    turn: {
+      data: {
+        get: (key) =>
+          key === 'visualizer'
+            ? [
+                { id: 'w-1', turn: 2, title: 'Chart A', widget_code: '<svg id="a"></svg>' },
+                { id: 'w-2', turn: 2, title: 'Chart B', widget_code: '<svg id="b"></svg>' },
+              ]
+            : undefined,
+      },
+    },
+  })
+  assert.equal(populatedTail.type, 'div')
+  assert.equal(populatedTail.props.className, 'dsh-visualizer-turn-tail')
+  assert.equal(populatedTail.props.children.length, 2)
+  assert.equal(populatedTail.props.children[0].props.widgetId, 'w-1')
+  assert.equal(populatedTail.props.children[1].props.widgetId, 'w-2')
+
+  const sandboxRendered = populatedTail.props.children[0].type(populatedTail.props.children[0].props)
+  assert.equal(sandboxRendered.type, 'div')
+  assert.equal(sandboxRendered.props.className, 'dsh-visualizer-widget-shell')
+  assert.equal(sandboxRendered.props.children.type, 'iframe')
+  assert.equal(sandboxRendered.props.children.props.sandbox, 'allow-scripts')
+  assert.equal(sandboxRendered.props.children.props.title, 'Chart A')
+  assert.ok(sandboxRendered.props.children.props.srcDoc.includes('<div id="root"></div>'))
 })
 
 test('Streaming sanitizer, script extractor, local image scanner, theme mapper, and srcdoc HTML behave accurately', async () => {

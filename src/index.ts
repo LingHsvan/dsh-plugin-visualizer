@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import * as dshSession from '@deepseek-ai/dsh-session'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -7,11 +9,105 @@ import {
   loadGuideSections,
   type VisualizerModule,
 } from './guide.js'
+import { PLUGIN_WIDGET_EVENT_TYPE, type VisualizerWidgetRecord } from './widget-record.js'
 
 export const name = 'dsh-plugin-visualizer'
 export const inject = ['tools'] as const
 
-export function createVisualizerTools(options?: { guidePath?: string }) {
+interface SessionEventLike {
+  readonly type?: unknown
+  readonly data?: unknown
+}
+
+interface SessionLike {
+  readonly header?: { readonly cwd?: unknown }
+  readonly meta?: { readonly cwd?: unknown }
+  snapshotEvents?(): readonly SessionEventLike[]
+  readonly events?: readonly SessionEventLike[]
+  append?(type: string, data: unknown): unknown
+}
+
+interface AgentServiceLike {
+  turnBoundaryOf?(session: unknown): { readonly openTurnStartSeq?: number | null; readonly lastTurn?: number }
+}
+
+type AppendPluginRecordFn = (session: dshSession.Session, type: `plugin:${string}`, data: unknown) => unknown
+
+function resolveTurnFromContext(ctx: Context, session: unknown): number | undefined {
+  const ctxWithGet = ctx as unknown as { get?(key: string): unknown }
+  const agents = ctxWithGet.get?.('agents') as AgentServiceLike | undefined
+  if (!agents || typeof agents.turnBoundaryOf !== 'function') {
+    return undefined
+  }
+  try {
+    const boundary = agents.turnBoundaryOf(session)
+    if (
+      boundary &&
+      boundary.openTurnStartSeq !== null &&
+      typeof boundary.lastTurn === 'number' &&
+      Number.isFinite(boundary.lastTurn)
+    ) {
+      return boundary.lastTurn
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function resolveTurnFromSession(session: SessionLike): number | undefined {
+  const events =
+    typeof session.snapshotEvents === 'function'
+      ? session.snapshotEvents()
+      : Array.isArray(session.events)
+        ? session.events
+        : undefined
+  if (!events) return undefined
+
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i]
+    if (!event) continue
+    if (event.type === 'turn/end') break
+    if (event.type === 'turn/start') {
+      const turn = (event.data as { readonly turn?: unknown } | undefined)?.turn
+      if (typeof turn === 'number' && Number.isFinite(turn)) {
+        return turn
+      }
+      break
+    }
+  }
+  return undefined
+}
+
+function resolveSessionCwd(session: SessionLike): string | undefined {
+  const headerCwd = session.header?.cwd
+  if (typeof headerCwd === 'string' && headerCwd.trim().length > 0) {
+    return headerCwd
+  }
+  const metaCwd = session.meta?.cwd
+  if (typeof metaCwd === 'string' && metaCwd.trim().length > 0) {
+    return metaCwd
+  }
+  return undefined
+}
+
+function appendWidgetRecord(session: SessionLike, payload: VisualizerWidgetRecord): void {
+  const appendPluginRecord = (dshSession as unknown as { appendPluginRecord?: AppendPluginRecordFn }).appendPluginRecord
+  if (typeof appendPluginRecord === 'function' && session instanceof dshSession.Session) {
+    appendPluginRecord(session, PLUGIN_WIDGET_EVENT_TYPE, payload)
+    return
+  }
+  if (typeof session.append === 'function') {
+    session.append(PLUGIN_WIDGET_EVENT_TYPE, payload)
+  }
+}
+
+export interface CreateVisualizerToolsOptions {
+  readonly guidePath?: string
+  readonly resolveTurn?: (session: unknown) => number | undefined
+}
+
+export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
   let cachedSectionsPromise: Promise<Map<string, string>> | undefined
 
   const getSections = async (): Promise<Map<string, string>> => {
@@ -137,9 +233,24 @@ export function createVisualizerTools(options?: { guidePath?: string }) {
       if (typeof args.widget_code !== 'string' || args.widget_code.trim().length === 0) {
         throw new ToolArgsError(['widget_code must be a non-empty HTML/SVG fragment'])
       }
+      const title = args.title.trim()
+      const session = (exec.agent as { readonly session?: SessionLike } | undefined)?.session
+      if (session) {
+        const turn = options?.resolveTurn?.(session) ?? resolveTurnFromSession(session)
+        const cwd = resolveSessionCwd(session)
+        const payload: VisualizerWidgetRecord = {
+          id: randomUUID(),
+          ...(turn !== undefined ? { turn } : {}),
+          ...(typeof exec.callId === 'string' && exec.callId.length > 0 ? { callId: exec.callId } : {}),
+          title,
+          widget_code: args.widget_code,
+          ...(cwd !== undefined ? { cwd } : {}),
+        }
+        appendWidgetRecord(session, payload)
+      }
       return {
         ok: true,
-        title: args.title.trim(),
+        title,
       }
     },
   })
@@ -148,12 +259,15 @@ export function createVisualizerTools(options?: { guidePath?: string }) {
 }
 
 export function apply(ctx: Context): void {
-  const tools = createVisualizerTools()
+  const tools = createVisualizerTools({
+    resolveTurn: (session) => resolveTurnFromContext(ctx, session),
+  })
   for (const tool of tools) {
     ctx.tools.register(tool)
   }
 }
 
+export { PLUGIN_WIDGET_EVENT_TYPE, isVisualizerWidgetRecord, type VisualizerWidgetRecord } from './widget-record.js'
 export {
   VISUALIZER_MODULES,
   buildVisualizerGuide,

@@ -41,12 +41,34 @@ export const VISUALIZER_STYLE_TEXT = `
   color: var(--dsw-alias-label-secondary, #555);
 }
 
+.dsh-visualizer-widget-title-tag {
+  display: inline-block;
+  margin-left: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #888);
+  font-size: inherit;
+  line-height: inherit;
+  vertical-align: bottom;
+}
+
+.dsh-visualizer-turn-tail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
 .dsh-visualizer-widget-shell {
   width: 100%;
+  min-width: 0;
   background: transparent;
   border: none;
   padding: 0;
-  margin: 4px 0;
+  margin: 0;
 }
 
 .dsh-visualizer-widget-frame {

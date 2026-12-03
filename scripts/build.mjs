@@ -106,7 +106,7 @@ async function main() {
     format: 'esm',
     target: 'node22',
     sourcemap: true,
-    external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', 'node:*'],
+    external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-tools', 'node:*'],
     logLevel: 'info',
   })
 

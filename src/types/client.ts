@@ -65,6 +65,78 @@ export type ToolCallPhaseViewProps =
 
 export type ToolCallViewProps = ToolCallCommonViewProps & ToolCallPhaseViewProps
 
+export interface TurnDataStore {
+  get(key: string): unknown
+}
+
+export interface TurnLocation {
+  readonly data: TurnDataStore
+}
+
+export interface TurnTailOwnerProps {
+  readonly turn: TurnLocation
+  readonly seq: number
+  readonly openFile: (path: string) => void
+}
+
+export interface TurnTailViewProps extends TurnTailOwnerProps {
+  readonly sessionId: string
+  readonly useSessions?: (<T>(selector: (state: { byId: Record<string, { cwd?: string } | undefined> }) => T) => T) | undefined
+}
+
+export interface ConversationSessionEventEnvelope {
+  readonly type: string
+  readonly seq: number
+  readonly time: number
+  readonly data?: unknown
+  readonly ignorable?: boolean
+}
+
+export interface ConversationNodeMatchResult {
+  readonly id: string
+  readonly role: 'start' | 'update'
+}
+
+export interface ConversationNodeStartContext {
+  readonly id: string
+}
+
+export interface ConversationNodeUpdateContext<TState> {
+  readonly id: string
+  readonly state: TState
+}
+
+export interface ConversationLocationData<TValue> {
+  readonly kind: 'turn'
+  readonly turn: number
+  readonly key: string
+  readonly value: TValue
+}
+
+export interface ConversationNodeDefinitionInput<TState, TValue = TState> {
+  readonly kind: string
+  match(event: ConversationSessionEventEnvelope): ConversationNodeMatchResult | null
+  start(
+    context: ConversationNodeStartContext,
+    match: { readonly event: ConversationSessionEventEnvelope },
+  ): TState
+  update(
+    context: ConversationNodeUpdateContext<TState>,
+    match: { readonly event: ConversationSessionEventEnvelope },
+  ): TState
+  buildLocationData?(
+    context: { readonly id: string; readonly state: TState | undefined },
+    scope: 'turn' | 'step' | 'session',
+    previous: ConversationLocationData<TValue> | undefined,
+  ): ConversationLocationData<TValue> | null
+}
+
+export interface ClientUiConversationService {
+  readonly events: {
+    register<TState, TValue = TState>(definition: ConversationNodeDefinitionInput<TState, TValue>): () => void
+  }
+}
+
 export interface ClientConversationService {
   send(text: string): Promise<void>
 }
@@ -77,21 +149,45 @@ export interface ClientSessionsService {
   scope(id: string): ClientSessionScope | undefined
 }
 
+export type ClientLocaleDict = Record<string, string>
+
+export interface ClientLocaleService {
+  register?(ns: string, dicts: Readonly<Record<'en' | 'zh', ClientLocaleDict>>): () => void
+  bind?(ns: string): (key: string, params?: Record<string, string>) => string
+  subscribe?(listener: () => void): () => void
+  getSnapshot?(): { readonly active?: string; readonly revision?: number }
+}
+
+export interface ClientRemoteService {
+  readonly $host?: {
+    readonly home?: string
+  }
+}
+
 export interface ClientSlotsService {
   inject(name: string, setup: () => Iterable<() => void> | (() => void)): () => void
   register(
-    options: {
-      name: string
-      key: string
-      order?: number
-      inject?: (sessionId: string) => Record<string, unknown>
-    },
+    options:
+      | {
+          name: string
+          key: string
+          order?: number
+          inject?: (sessionId: string) => Record<string, unknown>
+        }
+      | {
+          name: string
+          id: string
+          order?: number
+          inject?: (sessionId: string) => Record<string, unknown>
+        },
     component: unknown,
   ): () => void
 }
 
 export interface ClientPluginContext {
-  effect(fn: () => void | (() => void)): () => void
+  effect(fn: () => void | (() => void), label?: string): () => void
+  get?(serviceName: string): unknown
   slots: ClientSlotsService
   sessions: ClientSessionsService
+  uiConversation: ClientUiConversationService
 }
