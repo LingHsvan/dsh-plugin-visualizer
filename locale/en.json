@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Inline visualizer",
+    "description": "Renders inline interactive SVG diagrams, HTML widgets, Chart.js charts, and D3 visualizations in a sandboxed frame."
+  }
+}
