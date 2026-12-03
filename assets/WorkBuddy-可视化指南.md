@@ -1,17 +1,3 @@
-# WorkBuddy 可视化指南
-
-> 提取自本机 WorkBuddy 客户端 `5.12.3`（`resources/app.asar`），原文为内置英文规范，内容未作改写。
-> 生成方式：从客户端资源包的 `VisualizerReadMe` 类中逐方法取出字符串字面量并还原转义。
-> 导出时间：2026-12-03
-
----
-
-## 阅读说明
-
-生成内联可视化之前，客户端按「模块」加载对应片段：`diagram`（示意图）、`mockup`（界面草图）、`interactive`（可交互）、`chart`（图表）、`art`（插画）。核心设计系统与配色、SVG 基础规则始终加载；界面组件规则在 `mockup` / `interactive` / `chart` 时加载。下面按内部顺序完整收录，末尾附模块对照表。
-
----
-
 <!-- source: getCoreDesignSystem -->
 
 # Visualizer Core Design System
