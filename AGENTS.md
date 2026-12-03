@@ -25,7 +25,7 @@ Run all commands from the repository root:
 
 ## Repository Map
 
-- [assets/WorkBuddy-可视化指南.md](assets/WorkBuddy-可视化指南.md) — runtime guidelines read by Host [src/guide.ts](src/guide.ts) via `<!-- source: SectionName -->` markers. Trailing `---` divider and appendix sections are stripped automatically on parse.
+- [assets/visualizer-guidelines.md](assets/visualizer-guidelines.md) — runtime guidelines read by Host [src/guide.ts](src/guide.ts) via `<!-- source: SectionName -->` markers. Trailing `---` divider and appendix sections are stripped automatically on parse.
 - [assets/01-root-vars.css](assets/01-root-vars.css), [assets/02-widget-base.css](assets/02-widget-base.css), [assets/03-root-typography.css](assets/03-root-typography.css), [assets/05-theme-static-root.css](assets/05-theme-static-root.css) — canonical widget stylesheet layers inlined at build time by [src/client/widget-html.ts](src/client/widget-html.ts). Do not invent a duplicate color palette in JS/TS.
 - [assets/visualizer.skill.md](assets/visualizer.skill.md) — standalone routing skill template to copy manually to `$DSH_HOME/skills/visualizer.md`.
 - [src/guide.ts](src/guide.ts) — parses `<!-- source: ... -->` sections, validates expected keys, maps modules (`diagram`, `mockup`, `interactive`, `chart`, `art`), and deduplicates sections.

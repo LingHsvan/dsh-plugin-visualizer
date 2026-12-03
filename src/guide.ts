@@ -35,7 +35,7 @@ export function isVisualizerModule(value: unknown): value is VisualizerModule {
 }
 
 /**
- * Parse `<!-- source: SectionName -->` blocks from `WorkBuddy-可视化指南.md`.
+ * Parse `<!-- source: SectionName -->` blocks from `visualizer-guidelines.md`.
  * Strips outer horizontal rule separators and any trailing Chinese reference appendix.
  */
 export function parseGuideSections(markdown: string): Map<string, string> {
@@ -112,7 +112,7 @@ export function buildVisualizerGuide(
 }
 
 export async function loadGuideSections(guidePath?: string): Promise<Map<string, string>> {
-  const resolvedPath = guidePath ?? fileURLToPath(new URL('../assets/WorkBuddy-可视化指南.md', import.meta.url))
+  const resolvedPath = guidePath ?? fileURLToPath(new URL('../assets/visualizer-guidelines.md', import.meta.url))
   const markdown = await readFile(resolvedPath, 'utf8')
   return parseGuideSections(markdown)
 }

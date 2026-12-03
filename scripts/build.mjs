@@ -86,7 +86,7 @@ async function main() {
 
   // 1. Verify required assets exist
   const requiredAssets = [
-    'WorkBuddy-可视化指南.md',
+    'visualizer-guidelines.md',
     '01-root-vars.css',
     '02-widget-base.css',
     '03-root-typography.css',
