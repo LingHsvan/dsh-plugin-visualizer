@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-visualizer",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Inline HTML/SVG/Chart.js/D3 visualizer widget plugin for DeepSeek Harness Desktop.",
   "private": true,
   "type": "module",
