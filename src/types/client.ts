@@ -1,3 +1,5 @@
+import type { VisualizerWidgetRecord } from '../widget-record.js'
+
 export interface PartialArgumentsView {
   has(key: string): boolean
   complete(key: string): boolean
@@ -84,6 +86,16 @@ export interface TurnTailViewProps extends TurnTailOwnerProps {
   readonly useSessions?: (<T>(selector: (state: { byId: Record<string, { cwd?: string } | undefined> }) => T) => T) | undefined
 }
 
+export interface ChatNodeViewProps {
+  readonly node: {
+    readonly kind: string
+    readonly data: VisualizerWidgetRecord
+  }
+  readonly sessionId: string
+  readonly cwd?: string | undefined
+  readonly useSessions?: (<T>(selector: (state: { byId: Record<string, { cwd?: string } | undefined> }) => T) => T) | undefined
+}
+
 export interface ConversationSessionEventEnvelope {
   readonly type: string
   readonly seq: number
@@ -96,6 +108,20 @@ export interface ConversationSessionEventEnvelope {
 export interface ConversationNodeMatchResult {
   readonly id: string
   readonly role: 'start' | 'update'
+}
+
+export interface ConversationNodeContext<TState> {
+  readonly key: string
+  readonly id: string
+  readonly state: TState | undefined
+  readonly start?: {
+    readonly event: ConversationSessionEventEnvelope
+    readonly location?: unknown
+  }
+  readonly matches: readonly {
+    readonly event: ConversationSessionEventEnvelope
+    readonly location?: unknown
+  }[]
 }
 
 export interface ConversationNodeStartContext {
@@ -116,6 +142,7 @@ export interface ConversationLocationData<TValue> {
 
 export interface ConversationNodeDefinitionInput<TState, TValue = TState> {
   readonly kind: string
+  readonly target?: string
   match(event: ConversationSessionEventEnvelope): ConversationNodeMatchResult | null
   start(
     context: ConversationNodeStartContext,
@@ -130,6 +157,7 @@ export interface ConversationNodeDefinitionInput<TState, TValue = TState> {
     scope: 'turn' | 'step' | 'session',
     previous: ConversationLocationData<TValue> | null | undefined,
   ): ConversationLocationData<TValue> | null
+  buildViewNode?(context: ConversationNodeContext<TState>): unknown
 }
 
 export interface ClientUiConversationService {

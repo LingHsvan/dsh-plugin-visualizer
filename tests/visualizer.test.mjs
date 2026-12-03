@@ -268,7 +268,7 @@ test('Host render_widget emits durable plugin:visualizer/widget event when sessi
   assert.notEqual(agentAppended[0].data.id, agentAppended[1].data.id)
 })
 
-test('Client bundle registers turnTail renderer, compact status row, and conversation event definition', async () => {
+test('Client bundle registers chat node renderer, compact status row, and conversation event definition', async () => {
   const clientBundle = await readFile(resolve(rootDir, 'lib/client.js'), 'utf8')
   const registeredFactories = []
   const requiredExternals = new Set()
@@ -384,7 +384,9 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
     slots: {
       inject(slotName, setup) {
         injectedSlots.push(slotName)
-        for (const dispose of setup()) {
+        const setupResult = setup()
+        const disposers = typeof setupResult === 'function' ? [setupResult] : setupResult
+        for (const dispose of disposers) {
           assert.equal(typeof dispose, 'function')
         }
         return () => {}
@@ -413,63 +415,27 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   })
 
   assert.equal(registeredEventDefinitions.length, 1)
-  assert.equal(registeredEventDefinitions[0].kind, 'visualizer')
+  assert.equal(registeredEventDefinitions[0].kind, 'visualizer-widget')
+  assert.equal(registeredEventDefinitions[0].target, 'chat')
   assert.equal(registeredLocaleDicts.length, 1)
   assert.equal(registeredLocaleDicts[0].ns, 'visualizer')
-  assert.deepEqual(injectedSlots, ['conversation.chat.turnTail', 'tool.call.toolview'])
+  assert.deepEqual(injectedSlots, ['conversation.chat.node', 'tool.call.toolview'])
   assert.equal(slotRegistrations.length, 3)
 
-  const turnTailReg = slotRegistrations.find((r) => r.opts.name === 'conversation.chat.turnTail')
+  const chatNodeReg = slotRegistrations.find((r) => r.opts.name === 'conversation.chat.node')
   const guideReg = slotRegistrations.find((r) => r.opts.key === 'visualizer_read_me')
   const widgetRowReg = slotRegistrations.find((r) => r.opts.key === 'render_widget')
-  assert.ok(turnTailReg && guideReg && widgetRowReg)
-  assert.equal(turnTailReg.opts.id, 'dsh-plugin-visualizer')
+  assert.ok(chatNodeReg && guideReg && widgetRowReg)
+  assert.equal(chatNodeReg.opts.key, 'visualizer-widget')
 
-  const tailInjected = turnTailReg.opts.inject('sess-42')
-  assert.equal(tailInjected.visualizerHome, '/home/tester')
-  assert.ok(tailInjected.visualizerLocale && typeof tailInjected.visualizerLocale.bind === 'function')
-  assert.equal('home' in tailInjected, false)
-  assert.equal('sendPrompt' in tailInjected, false)
-  assert.equal('localeService' in tailInjected, false)
-  await tailInjected.visualizerSendPrompt('Analyze bottleneck')
+  const nodeInjected = chatNodeReg.opts.inject('sess-42')
+  assert.equal(nodeInjected.visualizerHome, '/home/tester')
+  assert.ok(nodeInjected.visualizerLocale && typeof nodeInjected.visualizerLocale.bind === 'function')
+  assert.equal('home' in nodeInjected, false)
+  assert.equal('sendPrompt' in nodeInjected, false)
+  assert.equal('localeService' in nodeInjected, false)
+  await nodeInjected.visualizerSendPrompt('Analyze bottleneck')
   assert.deepEqual(sentPrompts, [{ sessionId: 'sess-42', text: 'Analyze bottleneck' }])
-
-  // Verify conversation event projection (turn/start -> widget update -> deduplication -> buildLocationData)
-  const def = registeredEventDefinitions[0]
-  const startEvent = { type: 'turn/start', seq: 1, time: 100, data: { turn: 2 } }
-  assert.deepEqual({ ...def.match(startEvent) }, { id: '2', role: 'start' })
-  let turnState = def.start({ id: '2' }, { event: startEvent })
-  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'turn', null), null)
-
-  const widgetEvent1 = {
-    type: 'plugin:visualizer/widget',
-    seq: 2,
-    time: 101,
-    ignorable: true,
-    data: { id: 'w-1', turn: 2, title: 'Traffic Trend', widget_code: '<svg id="one"></svg>' },
-  }
-  const widgetEventMalformed = {
-    type: 'plugin:visualizer/widget',
-    seq: 3,
-    time: 102,
-    ignorable: true,
-    data: { id: 'bad', title: 'Missing turn', widget_code: '<svg></svg>' },
-  }
-  assert.deepEqual({ ...def.match(widgetEvent1) }, { id: '2', role: 'update' })
-  assert.equal(def.match(widgetEventMalformed), null)
-
-  turnState = def.update({ id: '2', state: turnState }, { event: widgetEvent1 })
-  // Duplicate id should be ignored.
-  turnState = def.update({ id: '2', state: turnState }, { event: widgetEvent1 })
-  assert.equal(turnState.widgets.length, 1)
-
-  const locData1 = def.buildLocationData({ id: '2', state: turnState }, 'turn', null)
-  assert.equal(locData1.kind, 'turn')
-  assert.equal(locData1.turn, 2)
-  assert.equal(locData1.key, 'visualizer')
-  assert.equal(locData1.value.length, 1)
-  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'turn', locData1), locData1)
-  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'step', null), null)
 
   // Verify WidgetToolView renders a compact DisclosureRow status bar (no iframe)
   const widgetRowInjected = widgetRowReg.opts.inject('sess-42')
@@ -545,51 +511,46 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   assert.equal(errorRowTree.props.title, '生成可视化组件失败')
   assert.equal(errorRowTree.props.children.props.children.props.children, 'widget_code must be non-empty')
 
-  // Verify VisualizerTurnTail renders null for empty/missing turns and full-width sandbox iframes when present
-  const missingTurnTail = turnTailReg.component({
-    ...tailInjected,
+  // Verify VisualizerChatNode rejects invalid records and renders one full-width sandbox iframe.
+  const missingChatNode = chatNodeReg.component({
+    ...nodeInjected,
     sessionId: 'sess-42',
-    seq: 9,
-    openFile: () => {},
-    turn: undefined,
+    node: undefined,
   })
-  assert.equal(missingTurnTail, null)
+  assert.equal(missingChatNode, null)
 
-  const emptyTail = turnTailReg.component({
-    ...tailInjected,
+  const invalidChatNode = chatNodeReg.component({
+    ...nodeInjected,
     sessionId: 'sess-42',
-    seq: 10,
-    openFile: () => {},
-    turn: { data: { get: () => [] } },
+    node: { kind: 'visualizer-widget', data: { id: 'bad', title: '', widget_code: '' } },
   })
-  assert.equal(emptyTail, null)
+  assert.equal(invalidChatNode, null)
 
-  const populatedTail = turnTailReg.component({
-    ...tailInjected,
+  const chatNodeTree = chatNodeReg.component({
+    ...nodeInjected,
     sessionId: 'sess-42',
-    seq: 10,
-    openFile: () => {},
-    turn: {
+    cwd: '/props/cwd',
+    useSessions: (selector) => selector({ byId: { 'sess-42': { cwd: '/store/cwd' } } }),
+    node: {
+      kind: 'visualizer-widget',
       data: {
-        get: (key) =>
-          key === 'visualizer'
-            ? [
-                { id: 'w-1', turn: 2, title: 'Chart A', widget_code: '<svg id="a"></svg>' },
-                { id: 'w-2', turn: 2, title: 'Chart B', widget_code: '<svg id="b"></svg>' },
-              ]
-            : undefined,
+        id: 'w-1',
+        turn: 2,
+        title: 'Chart A',
+        widget_code: '<svg id="a"></svg>',
+        cwd: '/record/cwd',
       },
     },
   })
-  assert.equal(populatedTail.type, 'div')
-  assert.equal(populatedTail.props.className, 'dsh-visualizer-turn-tail')
-  assert.equal(populatedTail.props.children.length, 2)
-  assert.equal(populatedTail.props.children[0].props.widgetId, 'w-1')
-  assert.equal(populatedTail.props.children[0].props.home, '/home/tester')
-  assert.equal(typeof populatedTail.props.children[0].props.sendPrompt, 'function')
-  assert.equal(populatedTail.props.children[1].props.widgetId, 'w-2')
+  assert.equal(chatNodeTree.type, 'div')
+  assert.equal(chatNodeTree.props.className, 'dsh-visualizer-chat-node')
+  assert.equal(chatNodeTree.props.children.props.widgetId, 'w-1')
+  assert.equal(chatNodeTree.props.children.props.phase, 'result')
+  assert.equal(chatNodeTree.props.children.props.cwd, '/record/cwd')
+  assert.equal(chatNodeTree.props.children.props.home, '/home/tester')
+  assert.equal(typeof chatNodeTree.props.children.props.sendPrompt, 'function')
 
-  const sandboxRendered = populatedTail.props.children[0].type(populatedTail.props.children[0].props)
+  const sandboxRendered = chatNodeTree.props.children.type(chatNodeTree.props.children.props)
   assert.equal(sandboxRendered.type, 'div')
   assert.equal(sandboxRendered.props.className, 'dsh-visualizer-widget-shell')
   assert.equal(sandboxRendered.props.children.type, 'iframe')
@@ -879,168 +840,214 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
   })
 })
 
-test('visualizerDefinition handles null previous, reference stability, plugin aggregation, and legacy tool fallback without duplicates', async () => {
+test('visualizerDefinition projects chat nodes through plugin lifecycle and legacy tool fallback', async () => {
   const clientMod = await loadClientModulesForTest()
   const def = clientMod.visualizerDefinition
 
-  // 1. Empty turn with previous === null returns null without throwing.
-  const startTurn1 = { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } }
-  assert.deepEqual(def.match(startTurn1), { id: '1', role: 'start' })
-  let state1 = def.start({ id: '1' }, { event: startTurn1 })
-  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', null), null)
-  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', undefined), null)
+  assert.equal(clientMod.VISUALIZER_NODE_KIND, 'visualizer-widget')
+  assert.equal(def.kind, 'visualizer-widget')
+  assert.equal(def.target, 'chat')
 
-  // 2. Aggregating plugin:visualizer/widget events and preserving reference equality across rebuilds.
-  const pluginEventA = {
+  const contextFor = (id, state, overrides = {}) => ({
+    key: `view:${id}`,
+    id,
+    state,
+    matches: [],
+    ...overrides,
+  })
+
+  // 1. A standalone plugin event starts one widget node and builds the exact chat view contract.
+  const directRecord = {
+    id: 'w-direct',
+    turn: 1,
+    title: 'Direct Diagram',
+    widget_code: '<svg id="direct"></svg>',
+  }
+  const directEvent = {
     type: 'plugin:visualizer/widget',
     seq: 2,
     time: 1001,
     ignorable: true,
-    data: { id: 'w-a', turn: 1, callId: 'call-a', title: 'Diagram A', widget_code: '<svg id="a"></svg>' },
+    data: directRecord,
   }
-  const pluginEventB = {
-    type: 'plugin:visualizer/widget',
-    seq: 3,
-    time: 1002,
-    ignorable: true,
-    data: { id: 'w-b', turn: 1, callId: 'call-b', title: 'Diagram B', widget_code: '<svg id="b"></svg>' },
-  }
-  assert.deepEqual(def.match(pluginEventA), { id: '1', role: 'update' })
-  state1 = def.update({ id: '1', state: state1 }, { event: pluginEventA })
+  assert.deepEqual(def.match(directEvent), { id: 'w-direct', role: 'start' })
+  const directState = def.start({ id: 'w-direct' }, { event: directEvent })
+  assert.deepEqual(directState, {
+    id: 'w-direct',
+    anchorSeq: 2,
+    record: directRecord,
+  })
 
-  const locTurn1First = def.buildLocationData({ id: '1', state: state1 }, 'turn', null)
-  assert.ok(locTurn1First !== null)
-  assert.equal(locTurn1First.kind, 'turn')
-  assert.equal(locTurn1First.turn, 1)
-  assert.equal(locTurn1First.key, 'visualizer')
-  assert.equal(locTurn1First.value.length, 1)
-  assert.equal(locTurn1First.value[0].id, 'w-a')
+  const startLocation = { kind: 'turn', turn: 1 }
+  const directNode = def.buildViewNode(contextFor('w-direct', directState, {
+    start: { event: directEvent, location: startLocation },
+    matches: [{ event: directEvent, location: { kind: 'fallback' } }],
+  }))
+  assert.deepEqual(directNode, {
+    key: 'view:w-direct',
+    kind: 'visualizer-widget',
+    id: 'w-direct',
+    target: 'chat',
+    anchorSeq: 2,
+    location: startLocation,
+    visibility: 'visible',
+    groupTree: 'turn',
+    data: directRecord,
+  })
 
-  // Re-invoking buildLocationData with previous returned value preserves strict reference equality.
-  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1First), locTurn1First)
+  const matchLocation = { kind: 'step', step: 1 }
+  assert.equal(
+    def.buildViewNode(contextFor('w-direct', directState, {
+      matches: [{ event: directEvent, location: matchLocation }],
+    })).location,
+    matchLocation,
+  )
+  assert.deepEqual(
+    def.buildViewNode(contextFor('w-direct', directState)).location,
+    { kind: 'unresolved' },
+  )
+  assert.equal(
+    def.match({ ...directEvent, data: { id: 'bad', title: '', widget_code: '' } }),
+    null,
+  )
 
-  // Duplicate plugin event id is ignored; second distinct widget updates location data.
-  state1 = def.update({ id: '1', state: state1 }, { event: pluginEventA })
-  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1First), locTurn1First)
-
-  state1 = def.update({ id: '1', state: state1 }, { event: pluginEventB })
-  const locTurn1Second = def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1First)
-  assert.notEqual(locTurn1Second, locTurn1First)
-  assert.equal(locTurn1Second.value.length, 2)
-  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1Second), locTurn1Second)
-
-  // 3. Same callId having both plugin:visualizer/widget and tool/result never produces duplicates.
-  const callAEvent = {
+  // 2. Full lifecycle: tool/call -> authoritative plugin event -> tool/result.
+  const sharedCall = {
     type: 'tool/call',
-    seq: 4,
-    time: 1003,
+    seq: 10,
+    time: 2000,
     data: {
-      turn: 1,
+      turn: 2,
       step: 1,
-      callId: 'call-a',
+      callId: 'shared-call',
       name: 'render_widget',
-      arguments: JSON.stringify({ title: 'Diagram A', widget_code: '<svg id="a"></svg>' }),
+      arguments: JSON.stringify({ title: 'Pending Shared', widget_code: '<div>pending</div>' }),
     },
   }
-  const resultAEvent = {
+  assert.deepEqual(def.match(sharedCall), { id: 'call:shared-call', role: 'start' })
+  let sharedState = def.start({ id: 'call:shared-call' }, { event: sharedCall })
+  assert.equal(sharedState.anchorSeq, 10)
+  assert.deepEqual(sharedState.pending, { title: 'Pending Shared', widget_code: '<div>pending</div>' })
+  assert.equal(def.buildViewNode(contextFor('call:shared-call', sharedState)), null)
+
+  const sharedPluginEvent = {
+    type: 'plugin:visualizer/widget',
+    seq: 11,
+    time: 2001,
+    ignorable: true,
+    data: {
+      id: 'w-shared',
+      turn: 2,
+      callId: 'shared-call',
+      title: 'Shared Diagram',
+      widget_code: '<svg id="shared"></svg>',
+      cwd: '/workspace/shared',
+    },
+  }
+  assert.deepEqual(def.match(sharedPluginEvent), { id: 'call:shared-call', role: 'start' })
+  const pluginStartedState = def.start({ id: 'call:shared-call' }, { event: sharedPluginEvent })
+  assert.equal(pluginStartedState.callId, 'shared-call')
+  assert.equal(pluginStartedState.record, sharedPluginEvent.data)
+
+  sharedState = def.update(
+    { id: 'call:shared-call', state: sharedState },
+    { event: sharedPluginEvent },
+  )
+  assert.equal(sharedState.record, sharedPluginEvent.data)
+  assert.equal(sharedState.anchorSeq, 11)
+
+  const sharedResult = {
     type: 'tool/result',
-    seq: 5,
-    time: 1004,
+    seq: 12,
+    time: 2002,
     surfaceOp: 'append',
     data: {
-      turn: 1,
+      turn: 2,
       step: 1,
       message: {
         role: 'tool',
         isError: false,
-        source: { callId: 'call-a' },
+        source: { callId: 'shared-call' },
       },
     },
   }
-  assert.deepEqual(def.match(callAEvent), { id: '1', role: 'update' })
-  assert.deepEqual(def.match(resultAEvent), { id: '1', role: 'update' })
-  state1 = def.update({ id: '1', state: state1 }, { event: callAEvent })
-  state1 = def.update({ id: '1', state: state1 }, { event: resultAEvent })
-  assert.equal(state1.widgets.length, 2)
-  assert.equal(state1.widgets.filter((w) => w.callId === 'call-a').length, 1)
+  assert.deepEqual(def.match(sharedResult), { id: 'call:shared-call', role: 'update' })
+  const stateBeforeSharedResult = sharedState
+  sharedState = def.update(
+    { id: 'call:shared-call', state: sharedState },
+    { event: sharedResult },
+  )
+  assert.equal(sharedState, stateBeforeSharedResult)
 
-  // 4. Legacy session fallback: only tool/call (render_widget) + tool/result (isError: false, surfaceOp: 'append').
-  const startTurn2 = { type: 'turn/start', seq: 10, time: 2000, data: { turn: 2 } }
-  let state2 = def.start({ id: '2' }, { event: startTurn2 })
+  const sharedNode = def.buildViewNode(contextFor('call:shared-call', sharedState))
+  assert.equal(sharedNode.kind, 'visualizer-widget')
+  assert.equal(sharedNode.target, 'chat')
+  assert.equal(sharedNode.groupTree, 'turn')
+  assert.equal(sharedNode.anchorSeq, 11)
+  assert.equal(sharedNode.data, sharedPluginEvent.data)
+  assert.ok(sharedCall.seq < sharedNode.anchorSeq && sharedNode.anchorSeq < sharedResult.seq)
 
+  // 3. Legacy sessions with only tool/call + tool/result promote pending arguments once.
   const legacyCall = {
     type: 'tool/call',
-    seq: 11,
-    time: 2001,
+    seq: 20,
+    time: 3000,
     data: {
-      turn: 2,
+      turn: 3,
       step: 1,
       callId: 'legacy-1',
       name: 'render_widget',
       arguments: JSON.stringify({ title: '  Legacy Revenue  ', widget_code: '<div>legacy</div>' }),
     },
   }
+  let legacyState = def.start({ id: 'call:legacy-1' }, { event: legacyCall })
+  assert.equal(def.buildViewNode(contextFor('call:legacy-1', legacyState)), null)
+
   const nonWidgetCall = {
     type: 'tool/call',
-    seq: 12,
-    time: 2002,
-    data: {
-      turn: 2,
-      step: 1,
-      callId: 'other-1',
-      name: 'bash',
-      arguments: JSON.stringify({ command: 'ls' }),
-    },
+    seq: 21,
+    time: 3001,
+    data: { callId: 'other-1', name: 'bash', arguments: '{"command":"ls"}' },
   }
-  const erroredCall = {
-    type: 'tool/call',
-    seq: 13,
-    time: 2003,
-    data: {
-      turn: 2,
-      step: 1,
-      callId: 'legacy-err',
-      name: 'render_widget',
-      arguments: JSON.stringify({ title: 'Errored', widget_code: '<div>err</div>' }),
-    },
-  }
-  const erroredResult = {
-    type: 'tool/result',
-    seq: 14,
-    time: 2004,
-    surfaceOp: 'append',
-    data: {
-      turn: 2,
-      step: 1,
-      message: {
-        role: 'tool',
-        isError: true,
-        source: { callId: 'legacy-err' },
-      },
-    },
-  }
+  assert.equal(def.match(nonWidgetCall), null)
+  assert.equal(def.match({ ...sharedCall, data: { ...sharedCall.data, callId: '' } }), null)
+
   const nonAppendResult = {
     type: 'tool/result',
-    seq: 15,
-    time: 2005,
+    seq: 22,
+    time: 3002,
     surfaceOp: 'replace',
     data: {
-      turn: 2,
-      step: 1,
-      message: {
-        role: 'tool',
-        isError: false,
-        source: { callId: 'legacy-1' },
-      },
+      turn: 3,
+      message: { isError: false, source: { callId: 'legacy-1' } },
     },
   }
-  const legacyResult = {
+  assert.equal(def.match(nonAppendResult), null)
+
+  const erroredLegacyResult = {
     type: 'tool/result',
-    seq: 16,
-    time: 2006,
+    seq: 23,
+    time: 3003,
     surfaceOp: 'append',
     data: {
-      turn: 2,
+      turn: 3,
+      message: { isError: true, source: { callId: 'legacy-1' } },
+    },
+  }
+  legacyState = def.update(
+    { id: 'call:legacy-1', state: legacyState },
+    { event: erroredLegacyResult },
+  )
+  assert.equal(legacyState.record, undefined)
+  assert.equal(def.buildViewNode(contextFor('call:legacy-1', legacyState)), null)
+
+  const legacyResult = {
+    type: 'tool/result',
+    seq: 24,
+    time: 3004,
+    surfaceOp: 'append',
+    data: {
+      turn: 3,
       step: 1,
       message: {
         role: 'tool',
@@ -1049,53 +1056,37 @@ test('visualizerDefinition handles null previous, reference stability, plugin ag
       },
     },
   }
-
-  state2 = def.update({ id: '2', state: state2 }, { event: legacyCall })
-  state2 = def.update({ id: '2', state: state2 }, { event: nonWidgetCall })
-  state2 = def.update({ id: '2', state: state2 }, { event: erroredCall })
-  // Pending call alone must not produce location data yet.
-  assert.equal(def.buildLocationData({ id: '2', state: state2 }, 'turn', null), null)
-
-  // Errored tool/result and non-append surfaceOp must not produce widgets.
-  state2 = def.update({ id: '2', state: state2 }, { event: erroredResult })
-  assert.equal(def.match(nonAppendResult), null)
-  assert.equal(state2.widgets.length, 0)
-
-  // Matching append tool/result produces fallback widget.
-  assert.deepEqual(def.match(legacyResult), { id: '2', role: 'update' })
-  state2 = def.update({ id: '2', state: state2 }, { event: legacyResult })
-  assert.equal(state2.widgets.length, 1)
-  assert.deepEqual(state2.widgets[0], {
+  assert.deepEqual(def.match(legacyResult), { id: 'call:legacy-1', role: 'update' })
+  legacyState = def.update(
+    { id: 'call:legacy-1', state: legacyState },
+    { event: legacyResult },
+  )
+  assert.deepEqual(legacyState.record, {
     id: 'call:legacy-1',
-    turn: 2,
+    turn: 3,
     callId: 'legacy-1',
     title: 'Legacy Revenue',
     widget_code: '<div>legacy</div>',
   })
+  assert.equal(legacyState.anchorSeq, 24)
 
-  const locTurn2 = def.buildLocationData({ id: '2', state: state2 }, 'turn', null)
-  assert.equal(locTurn2.kind, 'turn')
-  assert.equal(locTurn2.turn, 2)
-  assert.equal(locTurn2.value.length, 1)
-  assert.equal(def.buildLocationData({ id: '2', state: state2 }, 'turn', locTurn2), locTurn2)
+  const legacyNode = def.buildViewNode(contextFor('call:legacy-1', legacyState))
+  assert.equal(legacyNode.anchorSeq, legacyResult.seq)
+  assert.equal(legacyNode.data, legacyState.record)
+  assert.ok(legacyNode.anchorSeq > sharedNode.anchorSeq)
+  assert.equal(
+    def.update({ id: 'call:legacy-1', state: legacyState }, { event: legacyResult }),
+    legacyState,
+  )
 
-  // If authoritative plugin:visualizer/widget arrives after fallback for same callId, it replaces fallback cleanly without duplicating.
-  const pluginOverrideForLegacy = {
-    type: 'plugin:visualizer/widget',
-    seq: 17,
-    time: 2007,
-    ignorable: true,
-    data: {
-      id: 'uuid-legacy-1',
-      turn: 2,
-      callId: 'legacy-1',
-      title: 'Legacy Revenue',
-      widget_code: '<div>legacy</div>',
-      cwd: '/workspace/demo',
-    },
-  }
-  state2 = def.update({ id: '2', state: state2 }, { event: pluginOverrideForLegacy })
-  assert.equal(state2.widgets.length, 1)
-  assert.equal(state2.widgets[0].id, 'uuid-legacy-1')
-  assert.equal(state2.widgets[0].cwd, '/workspace/demo')
+  // Results without a matching start are still matched by id; the engine ignores their orphan update.
+  assert.deepEqual(
+    def.match({
+      type: 'tool/result',
+      seq: 25,
+      time: 3005,
+      data: { message: { source: { callId: 'orphan-call' } } },
+    }),
+    { id: 'call:orphan-call', role: 'update' },
+  )
 })

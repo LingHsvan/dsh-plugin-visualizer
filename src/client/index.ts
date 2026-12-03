@@ -7,8 +7,8 @@ import type {
 import { GuideToolView } from './GuideToolView.js'
 import { VISUALIZER_LOCALE_DICTS, VISUALIZER_LOCALE_NS } from './locales.js'
 import { mountPluginStyles } from './styles.js'
-import { visualizerDefinition } from './turn-widgets.js'
-import { VisualizerTurnTail } from './VisualizerTurnTail.js'
+import { VISUALIZER_NODE_KIND, visualizerDefinition } from './turn-widgets.js'
+import { VisualizerChatNode } from './VisualizerChatNode.js'
 import { WidgetToolView } from './WidgetToolView.js'
 
 export const name = 'dsh-plugin-visualizer'
@@ -51,21 +51,20 @@ export function apply(ctx: ClientPluginContext): void {
 
   ctx.uiConversation.events.register(visualizerDefinition)
 
-  ctx.slots.inject('conversation.chat.turnTail', function* () {
-    yield ctx.slots.register(
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
       {
-        name: 'conversation.chat.turnTail',
-        id: name,
-        order: -10,
+        name: 'conversation.chat.node',
+        key: VISUALIZER_NODE_KIND,
         inject: (sessionId) => ({
           visualizerSendPrompt: createPromptSender(ctx, sessionId),
           visualizerHome: resolveOptionalHome(ctx),
           visualizerLocale: resolveOptionalLocale(ctx),
         }),
       },
-      VisualizerTurnTail,
-    )
-  })
+      VisualizerChatNode,
+    ),
+  )
 
   ctx.slots.inject('tool.call.toolview', function* () {
     yield ctx.slots.register(

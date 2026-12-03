@@ -5,20 +5,20 @@ import {
   type VisualizerWidgetRecord,
 } from '../widget-record.js'
 
-export const VISUALIZER_CONVERSATION_KIND = 'visualizer' as const
+export const VISUALIZER_NODE_KIND = 'visualizer-widget' as const
 
 export interface PendingWidgetCall {
   readonly title: string
   readonly widget_code: string
 }
 
-export interface VisualizerTurnState {
-  readonly turn: number
-  readonly calls: ReadonlyMap<string, PendingWidgetCall>
-  readonly widgets: readonly VisualizerWidgetRecord[]
+export interface VisualizerWidgetNodeState {
+  readonly id: string
+  readonly callId?: string
+  readonly anchorSeq: number
+  readonly pending?: PendingWidgetCall
+  readonly record?: VisualizerWidgetRecord
 }
-
-const EMPTY_WIDGETS: readonly VisualizerWidgetRecord[] = []
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -28,6 +28,17 @@ function readTurnNumber(data: unknown): number | undefined {
   if (!isPlainObject(data)) return undefined
   const turn = data.turn
   return typeof turn === 'number' && Number.isFinite(turn) ? turn : undefined
+}
+
+function readToolResultMessage(data: unknown): Record<string, unknown> | undefined {
+  if (!isPlainObject(data)) return undefined
+  return isPlainObject(data.message) ? data.message : undefined
+}
+
+function readToolResultCallId(message: Record<string, unknown>): string | undefined {
+  const source = isPlainObject(message.source) ? message.source : undefined
+  const callId = source?.callId
+  return typeof callId === 'string' && callId.length > 0 ? callId : undefined
 }
 
 function parseRenderWidgetArguments(raw: unknown): PendingWidgetCall | undefined {
@@ -47,161 +58,109 @@ function parseRenderWidgetArguments(raw: unknown): PendingWidgetCall | undefined
 }
 
 export const visualizerDefinition: ConversationNodeDefinitionInput<
-  VisualizerTurnState,
-  readonly VisualizerWidgetRecord[]
+  VisualizerWidgetNodeState,
+  VisualizerWidgetRecord
 > = {
-  kind: VISUALIZER_CONVERSATION_KIND,
+  kind: VISUALIZER_NODE_KIND,
+  target: 'chat',
   match: (event) => {
-    if (event.type === 'turn/start') {
-      const turn = readTurnNumber(event.data)
-      return turn === undefined ? null : { id: String(turn), role: 'start' }
-    }
     if (event.type === PLUGIN_WIDGET_EVENT_TYPE) {
-      if (!isVisualizerWidgetRecord(event.data) || event.data.turn === undefined) {
-        return null
-      }
-      return { id: String(event.data.turn), role: 'update' }
+      if (!isVisualizerWidgetRecord(event.data)) return null
+      const id = event.data.callId ? `call:${event.data.callId}` : event.data.id
+      return { id, role: 'start' }
     }
+
     if (event.type === 'tool/call') {
-      const turn = readTurnNumber(event.data)
-      return turn === undefined ? null : { id: String(turn), role: 'update' }
+      if (!isPlainObject(event.data) || event.data.name !== 'render_widget') return null
+      const callId = event.data.callId
+      if (typeof callId !== 'string' || callId.length === 0) return null
+      return { id: `call:${callId}`, role: 'start' }
     }
+
     if (
       event.type === 'tool/result' &&
       (event.surfaceOp === undefined || event.surfaceOp === 'append')
     ) {
-      const turn = readTurnNumber(event.data)
-      return turn === undefined ? null : { id: String(turn), role: 'update' }
+      const message = readToolResultMessage(event.data)
+      const callId = message ? readToolResultCallId(message) : undefined
+      return callId ? { id: `call:${callId}`, role: 'update' } : null
     }
+
     return null
   },
-  start: (_context, match) => {
-    if (match.event.type !== 'turn/start') {
-      throw new Error('visualizer turn start requires turn/start')
-    }
-    const turn = readTurnNumber(match.event.data)
-    if (turn === undefined) {
-      throw new Error('visualizer turn/start event missing numeric turn')
-    }
-    return {
-      turn,
-      calls: new Map(),
-      widgets: EMPTY_WIDGETS,
-    }
-  },
-  update: (context, match) => {
-    if (match.event.type === 'tool/call') {
-      if (!isPlainObject(match.event.data)) {
-        return context.state
-      }
-      if (match.event.data.name !== 'render_widget') {
-        return context.state
-      }
-      const callId = typeof match.event.data.callId === 'string' ? match.event.data.callId : ''
-      if (callId.length === 0) {
-        return context.state
-      }
-      const parsed = parseRenderWidgetArguments(match.event.data.arguments)
-      if (!parsed) {
-        return context.state
-      }
-      const nextCalls = new Map(context.state.calls)
-      nextCalls.set(callId, parsed)
+  start: (context, match) => {
+    if (
+      match.event.type === PLUGIN_WIDGET_EVENT_TYPE &&
+      isVisualizerWidgetRecord(match.event.data)
+    ) {
       return {
-        ...context.state,
-        calls: nextCalls,
+        id: context.id,
+        ...(match.event.data.callId ? { callId: match.event.data.callId } : {}),
+        anchorSeq: match.event.seq,
+        record: match.event.data,
       }
     }
 
-    if (match.event.type === PLUGIN_WIDGET_EVENT_TYPE) {
-      if (!isVisualizerWidgetRecord(match.event.data)) {
-        return context.state
+    if (match.event.type === 'tool/call' && isPlainObject(match.event.data)) {
+      const parsed = parseRenderWidgetArguments(match.event.data.arguments)
+      return {
+        id: context.id,
+        callId: String(match.event.data.callId),
+        anchorSeq: match.event.seq,
+        ...(parsed ? { pending: parsed } : {}),
       }
-      const record = match.event.data
-      if (context.state.widgets.some((existing) => existing.id === record.id)) {
-        return context.state
-      }
-      if (typeof record.callId === 'string' && record.callId.length > 0) {
-        const existingIndex = context.state.widgets.findIndex(
-          (existing) => existing.callId === record.callId,
-        )
-        if (existingIndex !== -1) {
-          const nextWidgets = [...context.state.widgets]
-          nextWidgets[existingIndex] = record
-          return {
-            ...context.state,
-            widgets: nextWidgets,
-          }
-        }
-      }
+    }
+
+    throw new Error('visualizer widget node requires a widget event or render_widget call')
+  },
+  update: (context, match) => {
+    if (
+      match.event.type === PLUGIN_WIDGET_EVENT_TYPE &&
+      isVisualizerWidgetRecord(match.event.data)
+    ) {
       return {
         ...context.state,
-        widgets: [...context.state.widgets, record],
+        anchorSeq: match.event.seq,
+        record: match.event.data,
       }
     }
 
     if (match.event.type === 'tool/result') {
-      if (match.event.surfaceOp !== undefined && match.event.surfaceOp !== 'append') {
+      if (context.state.record) return context.state
+
+      const message = readToolResultMessage(match.event.data)
+      if (!message || message.isError === true || !context.state.pending) {
         return context.state
       }
-      if (!isPlainObject(match.event.data)) {
-        return context.state
-      }
-      const message = isPlainObject(match.event.data.message) ? match.event.data.message : undefined
-      if (!message || message.isError === true) {
-        return context.state
-      }
-      const source = isPlainObject(message.source) ? message.source : undefined
-      const callId = String(source?.callId ?? '')
-      if (callId.length === 0) {
-        return context.state
-      }
-      const pending = context.state.calls.get(callId)
-      if (!pending) {
-        return context.state
-      }
-      if (context.state.widgets.some((existing) => existing.callId === callId)) {
-        return context.state
-      }
+
+      const turn = readTurnNumber(match.event.data)
       return {
         ...context.state,
-        widgets: [
-          ...context.state.widgets,
-          {
-            id: `call:${callId}`,
-            turn: context.state.turn,
-            callId,
-            title: pending.title,
-            widget_code: pending.widget_code,
-          },
-        ],
+        anchorSeq: match.event.seq,
+        record: {
+          id: context.id,
+          ...(typeof turn === 'number' ? { turn } : {}),
+          ...(context.state.callId ? { callId: context.state.callId } : {}),
+          title: context.state.pending.title,
+          widget_code: context.state.pending.widget_code,
+        },
       }
     }
 
     return context.state
   },
-  buildLocationData: (context, scope, previous) => {
-    if (scope !== 'turn' || context.state === undefined || context.state.widgets.length === 0) {
-      return null
-    }
-    if (
-      previous?.kind === 'turn' &&
-      previous.turn === context.state.turn &&
-      previous.key === VISUALIZER_CONVERSATION_KIND &&
-      previous.value === context.state.widgets
-    ) {
-      return previous
-    }
+  buildViewNode: (context) => {
+    if (!context.state?.record) return null
     return {
-      kind: 'turn',
-      turn: context.state.turn,
-      key: VISUALIZER_CONVERSATION_KIND,
-      value: context.state.widgets,
+      key: context.key,
+      kind: VISUALIZER_NODE_KIND,
+      id: context.id,
+      target: 'chat',
+      anchorSeq: context.state.anchorSeq,
+      location: context.start?.location ?? context.matches[0]?.location ?? { kind: 'unresolved' },
+      visibility: 'visible',
+      groupTree: 'turn',
+      data: context.state.record,
     }
   },
-}
-
-export function widgetsForTurn(raw: unknown): readonly VisualizerWidgetRecord[] {
-  if (!Array.isArray(raw)) return EMPTY_WIDGETS
-  return raw.filter(isVisualizerWidgetRecord)
 }

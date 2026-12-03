@@ -54,12 +54,10 @@ export const VISUALIZER_STYLE_TEXT = `
   vertical-align: bottom;
 }
 
-.dsh-visualizer-turn-tail {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+.dsh-visualizer-chat-node {
   width: 100%;
   min-width: 0;
+  margin: 4px 0;
 }
 
 .dsh-visualizer-widget-shell {
