@@ -5,21 +5,21 @@ import { VISUALIZER_CONVERSATION_KIND, widgetsForTurn } from './turn-widgets.js'
 import { WidgetSandbox } from './WidgetSandbox.js'
 
 export interface VisualizerTurnTailInjected {
-  readonly home?: string | undefined
-  readonly localeService?: ClientLocaleService | undefined
-  readonly sendPrompt?: ((prompt: string) => Promise<void>) | undefined
+  readonly visualizerHome?: string | undefined
+  readonly visualizerLocale?: ClientLocaleService | undefined
+  readonly visualizerSendPrompt?: ((prompt: string) => Promise<void>) | undefined
 }
 
 export type VisualizerTurnTailProps = TurnTailViewProps & VisualizerTurnTailInjected
 
 export function VisualizerTurnTail(props: VisualizerTurnTailProps): React.JSX.Element | null {
-  const { turn, sessionId, useSessions, home, localeService, sendPrompt } = props
-  const t = useVisualizerTranslator(localeService)
+  const { turn, sessionId, useSessions, visualizerHome, visualizerLocale, visualizerSendPrompt } = props
+  const t = useVisualizerTranslator(visualizerLocale)
   const storeCwd = typeof useSessions === 'function'
     ? useSessions((state) => (sessionId ? state.byId[sessionId]?.cwd : undefined))
     : undefined
 
-  const widgets = widgetsForTurn(turn.data.get(VISUALIZER_CONVERSATION_KIND))
+  const widgets = widgetsForTurn(turn?.data?.get(VISUALIZER_CONVERSATION_KIND))
   if (widgets.length === 0) {
     return null
   }
@@ -34,8 +34,8 @@ export function VisualizerTurnTail(props: VisualizerTurnTailProps): React.JSX.El
           widgetCode={widget.widget_code}
           phase="result"
           cwd={widget.cwd ?? storeCwd}
-          home={home}
-          sendPrompt={sendPrompt}
+          home={visualizerHome}
+          sendPrompt={visualizerSendPrompt}
           fallbackTitle={t('widget.defaultTitle')}
           fallbackError={t('widget.error')}
         />

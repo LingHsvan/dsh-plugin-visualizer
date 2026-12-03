@@ -49,10 +49,7 @@ export function apply(ctx: ClientPluginContext): void {
     )
   }
 
-  ctx.effect(() => {
-    const dispose = ctx.uiConversation.events.register(visualizerDefinition)
-    return typeof dispose === 'function' ? dispose : undefined
-  }, 'dsh-plugin-visualizer: conversation events')
+  ctx.uiConversation.events.register(visualizerDefinition)
 
   ctx.slots.inject('conversation.chat.turnTail', function* () {
     yield ctx.slots.register(
@@ -61,9 +58,9 @@ export function apply(ctx: ClientPluginContext): void {
         id: name,
         order: -10,
         inject: (sessionId) => ({
-          sendPrompt: createPromptSender(ctx, sessionId),
-          home: resolveOptionalHome(ctx),
-          localeService: resolveOptionalLocale(ctx),
+          visualizerSendPrompt: createPromptSender(ctx, sessionId),
+          visualizerHome: resolveOptionalHome(ctx),
+          visualizerLocale: resolveOptionalLocale(ctx),
         }),
       },
       VisualizerTurnTail,

@@ -426,8 +426,12 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   assert.equal(turnTailReg.opts.id, 'dsh-plugin-visualizer')
 
   const tailInjected = turnTailReg.opts.inject('sess-42')
-  assert.equal(tailInjected.home, '/home/tester')
-  await tailInjected.sendPrompt('Analyze bottleneck')
+  assert.equal(tailInjected.visualizerHome, '/home/tester')
+  assert.ok(tailInjected.visualizerLocale && typeof tailInjected.visualizerLocale.bind === 'function')
+  assert.equal('home' in tailInjected, false)
+  assert.equal('sendPrompt' in tailInjected, false)
+  assert.equal('localeService' in tailInjected, false)
+  await tailInjected.visualizerSendPrompt('Analyze bottleneck')
   assert.deepEqual(sentPrompts, [{ sessionId: 'sess-42', text: 'Analyze bottleneck' }])
 
   // Verify conversation event projection (turn/start -> widget update -> deduplication -> buildLocationData)
@@ -435,6 +439,7 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   const startEvent = { type: 'turn/start', seq: 1, time: 100, data: { turn: 2 } }
   assert.deepEqual({ ...def.match(startEvent) }, { id: '2', role: 'start' })
   let turnState = def.start({ id: '2' }, { event: startEvent })
+  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'turn', null), null)
 
   const widgetEvent1 = {
     type: 'plugin:visualizer/widget',
@@ -458,13 +463,13 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   turnState = def.update({ id: '2', state: turnState }, { event: widgetEvent1 })
   assert.equal(turnState.widgets.length, 1)
 
-  const locData1 = def.buildLocationData({ id: '2', state: turnState }, 'turn', undefined)
+  const locData1 = def.buildLocationData({ id: '2', state: turnState }, 'turn', null)
   assert.equal(locData1.kind, 'turn')
   assert.equal(locData1.turn, 2)
   assert.equal(locData1.key, 'visualizer')
   assert.equal(locData1.value.length, 1)
   assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'turn', locData1), locData1)
-  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'step', undefined), null)
+  assert.equal(def.buildLocationData({ id: '2', state: turnState }, 'step', null), null)
 
   // Verify WidgetToolView renders a compact DisclosureRow status bar (no iframe)
   const widgetRowInjected = widgetRowReg.opts.inject('sess-42')
@@ -540,7 +545,16 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   assert.equal(errorRowTree.props.title, '生成可视化组件失败')
   assert.equal(errorRowTree.props.children.props.children.props.children, 'widget_code must be non-empty')
 
-  // Verify VisualizerTurnTail renders null for empty turns and full-width sandbox iframes when present
+  // Verify VisualizerTurnTail renders null for empty/missing turns and full-width sandbox iframes when present
+  const missingTurnTail = turnTailReg.component({
+    ...tailInjected,
+    sessionId: 'sess-42',
+    seq: 9,
+    openFile: () => {},
+    turn: undefined,
+  })
+  assert.equal(missingTurnTail, null)
+
   const emptyTail = turnTailReg.component({
     ...tailInjected,
     sessionId: 'sess-42',
@@ -571,6 +585,8 @@ test('Client bundle registers turnTail renderer, compact status row, and convers
   assert.equal(populatedTail.props.className, 'dsh-visualizer-turn-tail')
   assert.equal(populatedTail.props.children.length, 2)
   assert.equal(populatedTail.props.children[0].props.widgetId, 'w-1')
+  assert.equal(populatedTail.props.children[0].props.home, '/home/tester')
+  assert.equal(typeof populatedTail.props.children[0].props.sendPrompt, 'function')
   assert.equal(populatedTail.props.children[1].props.widgetId, 'w-2')
 
   const sandboxRendered = populatedTail.props.children[0].type(populatedTail.props.children[0].props)
@@ -861,4 +877,225 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
     frameId: 'test-frame',
     prompt: 'Explain latency spikes',
   })
+})
+
+test('visualizerDefinition handles null previous, reference stability, plugin aggregation, and legacy tool fallback without duplicates', async () => {
+  const clientMod = await loadClientModulesForTest()
+  const def = clientMod.visualizerDefinition
+
+  // 1. Empty turn with previous === null returns null without throwing.
+  const startTurn1 = { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } }
+  assert.deepEqual(def.match(startTurn1), { id: '1', role: 'start' })
+  let state1 = def.start({ id: '1' }, { event: startTurn1 })
+  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', null), null)
+  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', undefined), null)
+
+  // 2. Aggregating plugin:visualizer/widget events and preserving reference equality across rebuilds.
+  const pluginEventA = {
+    type: 'plugin:visualizer/widget',
+    seq: 2,
+    time: 1001,
+    ignorable: true,
+    data: { id: 'w-a', turn: 1, callId: 'call-a', title: 'Diagram A', widget_code: '<svg id="a"></svg>' },
+  }
+  const pluginEventB = {
+    type: 'plugin:visualizer/widget',
+    seq: 3,
+    time: 1002,
+    ignorable: true,
+    data: { id: 'w-b', turn: 1, callId: 'call-b', title: 'Diagram B', widget_code: '<svg id="b"></svg>' },
+  }
+  assert.deepEqual(def.match(pluginEventA), { id: '1', role: 'update' })
+  state1 = def.update({ id: '1', state: state1 }, { event: pluginEventA })
+
+  const locTurn1First = def.buildLocationData({ id: '1', state: state1 }, 'turn', null)
+  assert.ok(locTurn1First !== null)
+  assert.equal(locTurn1First.kind, 'turn')
+  assert.equal(locTurn1First.turn, 1)
+  assert.equal(locTurn1First.key, 'visualizer')
+  assert.equal(locTurn1First.value.length, 1)
+  assert.equal(locTurn1First.value[0].id, 'w-a')
+
+  // Re-invoking buildLocationData with previous returned value preserves strict reference equality.
+  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1First), locTurn1First)
+
+  // Duplicate plugin event id is ignored; second distinct widget updates location data.
+  state1 = def.update({ id: '1', state: state1 }, { event: pluginEventA })
+  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1First), locTurn1First)
+
+  state1 = def.update({ id: '1', state: state1 }, { event: pluginEventB })
+  const locTurn1Second = def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1First)
+  assert.notEqual(locTurn1Second, locTurn1First)
+  assert.equal(locTurn1Second.value.length, 2)
+  assert.equal(def.buildLocationData({ id: '1', state: state1 }, 'turn', locTurn1Second), locTurn1Second)
+
+  // 3. Same callId having both plugin:visualizer/widget and tool/result never produces duplicates.
+  const callAEvent = {
+    type: 'tool/call',
+    seq: 4,
+    time: 1003,
+    data: {
+      turn: 1,
+      step: 1,
+      callId: 'call-a',
+      name: 'render_widget',
+      arguments: JSON.stringify({ title: 'Diagram A', widget_code: '<svg id="a"></svg>' }),
+    },
+  }
+  const resultAEvent = {
+    type: 'tool/result',
+    seq: 5,
+    time: 1004,
+    surfaceOp: 'append',
+    data: {
+      turn: 1,
+      step: 1,
+      message: {
+        role: 'tool',
+        isError: false,
+        source: { callId: 'call-a' },
+      },
+    },
+  }
+  assert.deepEqual(def.match(callAEvent), { id: '1', role: 'update' })
+  assert.deepEqual(def.match(resultAEvent), { id: '1', role: 'update' })
+  state1 = def.update({ id: '1', state: state1 }, { event: callAEvent })
+  state1 = def.update({ id: '1', state: state1 }, { event: resultAEvent })
+  assert.equal(state1.widgets.length, 2)
+  assert.equal(state1.widgets.filter((w) => w.callId === 'call-a').length, 1)
+
+  // 4. Legacy session fallback: only tool/call (render_widget) + tool/result (isError: false, surfaceOp: 'append').
+  const startTurn2 = { type: 'turn/start', seq: 10, time: 2000, data: { turn: 2 } }
+  let state2 = def.start({ id: '2' }, { event: startTurn2 })
+
+  const legacyCall = {
+    type: 'tool/call',
+    seq: 11,
+    time: 2001,
+    data: {
+      turn: 2,
+      step: 1,
+      callId: 'legacy-1',
+      name: 'render_widget',
+      arguments: JSON.stringify({ title: '  Legacy Revenue  ', widget_code: '<div>legacy</div>' }),
+    },
+  }
+  const nonWidgetCall = {
+    type: 'tool/call',
+    seq: 12,
+    time: 2002,
+    data: {
+      turn: 2,
+      step: 1,
+      callId: 'other-1',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'ls' }),
+    },
+  }
+  const erroredCall = {
+    type: 'tool/call',
+    seq: 13,
+    time: 2003,
+    data: {
+      turn: 2,
+      step: 1,
+      callId: 'legacy-err',
+      name: 'render_widget',
+      arguments: JSON.stringify({ title: 'Errored', widget_code: '<div>err</div>' }),
+    },
+  }
+  const erroredResult = {
+    type: 'tool/result',
+    seq: 14,
+    time: 2004,
+    surfaceOp: 'append',
+    data: {
+      turn: 2,
+      step: 1,
+      message: {
+        role: 'tool',
+        isError: true,
+        source: { callId: 'legacy-err' },
+      },
+    },
+  }
+  const nonAppendResult = {
+    type: 'tool/result',
+    seq: 15,
+    time: 2005,
+    surfaceOp: 'replace',
+    data: {
+      turn: 2,
+      step: 1,
+      message: {
+        role: 'tool',
+        isError: false,
+        source: { callId: 'legacy-1' },
+      },
+    },
+  }
+  const legacyResult = {
+    type: 'tool/result',
+    seq: 16,
+    time: 2006,
+    surfaceOp: 'append',
+    data: {
+      turn: 2,
+      step: 1,
+      message: {
+        role: 'tool',
+        isError: false,
+        source: { callId: 'legacy-1' },
+      },
+    },
+  }
+
+  state2 = def.update({ id: '2', state: state2 }, { event: legacyCall })
+  state2 = def.update({ id: '2', state: state2 }, { event: nonWidgetCall })
+  state2 = def.update({ id: '2', state: state2 }, { event: erroredCall })
+  // Pending call alone must not produce location data yet.
+  assert.equal(def.buildLocationData({ id: '2', state: state2 }, 'turn', null), null)
+
+  // Errored tool/result and non-append surfaceOp must not produce widgets.
+  state2 = def.update({ id: '2', state: state2 }, { event: erroredResult })
+  assert.equal(def.match(nonAppendResult), null)
+  assert.equal(state2.widgets.length, 0)
+
+  // Matching append tool/result produces fallback widget.
+  assert.deepEqual(def.match(legacyResult), { id: '2', role: 'update' })
+  state2 = def.update({ id: '2', state: state2 }, { event: legacyResult })
+  assert.equal(state2.widgets.length, 1)
+  assert.deepEqual(state2.widgets[0], {
+    id: 'call:legacy-1',
+    turn: 2,
+    callId: 'legacy-1',
+    title: 'Legacy Revenue',
+    widget_code: '<div>legacy</div>',
+  })
+
+  const locTurn2 = def.buildLocationData({ id: '2', state: state2 }, 'turn', null)
+  assert.equal(locTurn2.kind, 'turn')
+  assert.equal(locTurn2.turn, 2)
+  assert.equal(locTurn2.value.length, 1)
+  assert.equal(def.buildLocationData({ id: '2', state: state2 }, 'turn', locTurn2), locTurn2)
+
+  // If authoritative plugin:visualizer/widget arrives after fallback for same callId, it replaces fallback cleanly without duplicating.
+  const pluginOverrideForLegacy = {
+    type: 'plugin:visualizer/widget',
+    seq: 17,
+    time: 2007,
+    ignorable: true,
+    data: {
+      id: 'uuid-legacy-1',
+      turn: 2,
+      callId: 'legacy-1',
+      title: 'Legacy Revenue',
+      widget_code: '<div>legacy</div>',
+      cwd: '/workspace/demo',
+    },
+  }
+  state2 = def.update({ id: '2', state: state2 }, { event: pluginOverrideForLegacy })
+  assert.equal(state2.widgets.length, 1)
+  assert.equal(state2.widgets[0].id, 'uuid-legacy-1')
+  assert.equal(state2.widgets[0].cwd, '/workspace/demo')
 })

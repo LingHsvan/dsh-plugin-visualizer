@@ -90,6 +90,7 @@ export interface ConversationSessionEventEnvelope {
   readonly time: number
   readonly data?: unknown
   readonly ignorable?: boolean
+  readonly surfaceOp?: string
 }
 
 export interface ConversationNodeMatchResult {
@@ -127,7 +128,7 @@ export interface ConversationNodeDefinitionInput<TState, TValue = TState> {
   buildLocationData?(
     context: { readonly id: string; readonly state: TState | undefined },
     scope: 'turn' | 'step' | 'session',
-    previous: ConversationLocationData<TValue> | undefined,
+    previous: ConversationLocationData<TValue> | null | undefined,
   ): ConversationLocationData<TValue> | null
 }
 
