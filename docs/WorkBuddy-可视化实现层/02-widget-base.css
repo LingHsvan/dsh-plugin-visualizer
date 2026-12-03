@@ -1,0 +1,133 @@
+
+/* 辅助功能类：class 名本身没有隐藏效果，iframe 也不会继承宿主样式。 */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* 文本类 */
+.t { font-family: var(--font-sans, system-ui, -apple-system, sans-serif); font-size: 14px; fill: var(--color-text-primary, currentColor); }
+.ts { font-family: var(--font-sans, system-ui, -apple-system, sans-serif); font-size: 12px; fill: var(--color-text-secondary, currentColor); }
+.th { font-family: var(--font-sans, system-ui, -apple-system, sans-serif); font-size: 14px; font-weight: 500; fill: var(--color-text-primary, currentColor); }
+
+/* 容器类 */
+.box { fill: var(--color-background-secondary); stroke: var(--color-border-tertiary); stroke-width: 1; rx: 6; }
+.node { cursor: pointer; }
+.node:hover .box { fill: var(--color-background-tertiary) !important; }
+
+/* 线条类 */
+.arr { stroke: var(--color-text-secondary) !important; stroke-width: 1.5; fill: none !important; marker-end: url(#arrowhead); }
+.leader { stroke: var(--color-border-tertiary) !important; stroke-width: 0.5; stroke-dasharray: 4 2; fill: none !important; }
+
+/*
+ * 色板类只挂身份，色值统一由 --viz-series-* 派生，不再有第二份九色 hex。
+ * 底色用同色 14% 透明叠在宿主背景上：浅色底下自动淡、深色底下自动深，
+ * 所以原先 .dark 与 prefers-color-scheme 两套覆盖都可以删掉。
+ * 边框取系列色本身，文字与次级文字用系列色掺页面前景色。
+ */
+.c-purple { --node-accent: var(--viz-series-4); }
+.c-teal   { --node-accent: var(--viz-series-2); }
+.c-coral  { --node-accent: var(--viz-series-3); }
+.c-pink   { --node-accent: var(--viz-series-5); }
+.c-gray   { --node-accent: var(--viz-series-9); }
+.c-blue   { --node-accent: var(--viz-series-1); }
+.c-green  { --node-accent: var(--viz-series-7); }
+.c-amber  { --node-accent: var(--viz-series-6); }
+.c-red    { --node-accent: var(--viz-series-8); }
+
+.c-purple, .c-teal, .c-coral,
+.c-pink, .c-gray, .c-blue,
+.c-green, .c-amber, .c-red {
+    --node-bg: color-mix(in srgb, var(--node-accent) 14%, transparent);
+    --node-border: var(--node-accent);
+    --node-text: color-mix(in srgb, var(--node-accent) 24%, var(--foreground));
+    --node-text-sub: color-mix(in srgb, var(--node-accent) 56%, var(--foreground));
+}
+
+/*
+ * 预置色板属于宿主契约。#root 提升优先级，避免模型为了“补齐未定义 class”而在
+ * SVG <defs><style> 中重复声明浅色 fill，导致同一份图在暗黑模式下仍显示浅色节点。
+ */
+#root .c-purple .box, #root .c-teal .box, #root .c-coral .box,
+#root .c-pink .box, #root .c-gray .box, #root .c-blue .box,
+#root .c-green .box, #root .c-amber .box, #root .c-red .box {
+    fill: var(--node-bg) !important; stroke: var(--node-border) !important;
+}
+#root .c-purple .t, #root .c-teal .t, #root .c-coral .t,
+#root .c-pink .t, #root .c-gray .t, #root .c-blue .t,
+#root .c-green .t, #root .c-amber .t, #root .c-red .t,
+#root .c-purple .th, #root .c-teal .th, #root .c-coral .th,
+#root .c-pink .th, #root .c-gray .th, #root .c-blue .th,
+#root .c-green .th, #root .c-amber .th, #root .c-red .th {
+    fill: var(--node-text) !important;
+}
+#root .c-purple .ts, #root .c-teal .ts, #root .c-coral .ts,
+#root .c-pink .ts, #root .c-gray .ts, #root .c-blue .ts,
+#root .c-green .ts, #root .c-amber .ts, #root .c-red .ts {
+    fill: var(--node-text-sub) !important;
+}
+
+/* 模型只给色板 class、未给语义 class 时的原生 SVG 兜底。 */
+#root .c-purple rect, #root .c-teal rect, #root .c-coral rect,
+#root .c-pink rect, #root .c-gray rect, #root .c-blue rect,
+#root .c-green rect, #root .c-amber rect, #root .c-red rect,
+#root .c-purple circle, #root .c-teal circle, #root .c-coral circle,
+#root .c-pink circle, #root .c-gray circle, #root .c-blue circle,
+#root .c-green circle, #root .c-amber circle, #root .c-red circle,
+#root .c-purple ellipse, #root .c-teal ellipse, #root .c-coral ellipse,
+#root .c-pink ellipse, #root .c-gray ellipse, #root .c-blue ellipse,
+#root .c-green ellipse, #root .c-amber ellipse, #root .c-red ellipse {
+    fill: var(--node-bg) !important; stroke: var(--node-border) !important;
+}
+#root .c-purple text, #root .c-teal text, #root .c-coral text,
+#root .c-pink text, #root .c-gray text, #root .c-blue text,
+#root .c-green text, #root .c-amber text, #root .c-red text {
+    fill: var(--node-text) !important;
+}
+
+/*
+ * 模型可能完全省略语义 class，直接把旧暗色色板写进 SVG presentation attributes。
+ * 本段只做「归位」：左侧是模型当年写死的旧值，右侧把它们认成灰色（9 号）与青绿色
+ * （2 号）两个身份，再用和 .c-* 完全相同的公式从 --viz-series-* 派生出来。
+ * 因此本层不持有任何色值、也不带主题分支——深浅一律由 color-scheme 在渲染时决定，
+ * 同一份图在两种主题下各自成立。
+ */
+#root rect[fill="#444441" i],
+#root circle[fill="#444441" i],
+#root ellipse[fill="#444441" i] {
+    fill: color-mix(in srgb, var(--viz-series-9) 14%, transparent) !important;
+}
+#root rect[stroke="#D3D1C7" i],
+#root circle[stroke="#D3D1C7" i],
+#root ellipse[stroke="#D3D1C7" i] {
+    stroke: var(--viz-series-9) !important;
+}
+#root text[fill="#F1EFE8" i] {
+    fill: color-mix(in srgb, var(--viz-series-9) 24%, var(--foreground)) !important;
+}
+#root text[fill="#B4B2A9" i] {
+    fill: color-mix(in srgb, var(--viz-series-9) 56%, var(--foreground)) !important;
+}
+#root rect[fill="#085041" i],
+#root circle[fill="#085041" i],
+#root ellipse[fill="#085041" i] {
+    fill: color-mix(in srgb, var(--viz-series-2) 14%, transparent) !important;
+}
+#root rect[stroke="#9FE1CB" i],
+#root circle[stroke="#9FE1CB" i],
+#root ellipse[stroke="#9FE1CB" i] {
+    stroke: var(--viz-series-2) !important;
+}
+#root text[fill="#E1F5EE" i] {
+    fill: color-mix(in srgb, var(--viz-series-2) 24%, var(--foreground)) !important;
+}
+#root text[fill="#9FE1CB" i] {
+    fill: color-mix(in srgb, var(--viz-series-2) 56%, var(--foreground)) !important;
+}

@@ -1,0 +1,27 @@
+
+:root:not([data-widget-theme]) { color-scheme: light dark; }
+:root {
+  --background: var(--color-background-primary);
+  --foreground: var(--color-text-primary);
+  --card: var(--background); --card-foreground: var(--foreground);
+  --secondary: var(--color-background-secondary); --secondary-foreground: var(--foreground);
+  --muted: var(--color-background-secondary); --muted-foreground: var(--color-text-secondary);
+  --border: var(--color-border-tertiary);
+  --viz-series-1: light-dark(#378add, #85b7eb);
+  --viz-series-2: light-dark(#1d9e75, #5dcaa5);
+  --viz-series-3: light-dark(#d85a30, #f0997b);
+  --viz-series-4: light-dark(#7f77dd, #afa9ec);
+  --viz-series-5: light-dark(#d4537e, #ed93b1);
+  --viz-series-6: light-dark(#ba7517, #ef9f27);
+  --viz-series-7: light-dark(#639922, #97c459);
+  --viz-series-8: light-dark(#e24b4a, #f09595);
+  --viz-series-9: light-dark(#888780, #b4b2a9);
+  --status-info: var(--viz-series-1);
+  --status-success: var(--viz-series-7);
+  --status-warning: var(--viz-series-6);
+  --status-danger: var(--viz-series-8);
+  --status-info-surface: color-mix(in srgb, var(--status-info) 12%, var(--background));
+  --status-success-surface: color-mix(in srgb, var(--status-success) 12%, var(--background));
+  --status-warning-surface: color-mix(in srgb, var(--status-warning) 12%, var(--background));
+  --status-danger-surface: color-mix(in srgb, var(--status-danger) 12%, var(--background));
+}
