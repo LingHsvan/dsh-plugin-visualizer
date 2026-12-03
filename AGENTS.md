@@ -9,8 +9,11 @@ This repository is a standalone **DeepSeek Harness (DSH) Cordis Bundle plugin** 
 - **Package identity**: `dsh-plugin-visualizer` ([package.json](package.json), [cordis.patch.yml](cordis.patch.yml))
 - **Host entrypoint (`.`)**: [src/index.ts](src/index.ts) → built to `lib/index.js` (ESM, Node 22)
   - Registers `visualizer_read_me` and `render_widget` via `ctx.tools.register(defineTool(...))`.
+  - When `exec.agent?.session` is present, `render_widget` writes a durable `plugin:visualizer/widget` session record (`{ id, turn?, callId?, title, widget_code, cwd? }`) via `appendPluginRecord` (falling back to `session.append` for mocks) while returning only `{ ok: true, title }`.
 - **Client entrypoint (`./client`)**: [src/client/index.ts](src/client/index.ts) → built to `lib/client.js` (CJS inside `window.__ModuleLoader__.load`, browser)
-  - Registers `GuideToolView` (`visualizer_read_me`) and `WidgetToolView` (`render_widget`) into the `tool.call.toolview` slot.
+  - Registers `visualizerDefinition` with `ctx.uiConversation.events.register(...)` to project `plugin:visualizer/widget` events onto each Turn.
+  - Mounts `VisualizerTurnTail` into `conversation.chat.turnTail` (`order: -10`) to render widgets full-width and full-height outside collapsible process groups.
+  - Registers `GuideToolView` (`visualizer_read_me`) and compact single-line `WidgetToolView` (`render_widget`) into the `tool.call.toolview` slot.
 - **Metadata & assets**: [locale/en.json](locale/en.json), [locale/zh.json](locale/zh.json), [icon.svg](icon.svg), [assets/](assets)
 
 ## Commands
@@ -21,7 +24,7 @@ Run all commands from the repository root:
 - `npm run build` — bundle `lib/index.js`, `lib/client.js`, sourcemaps, inlined CSS sheets, and inlined `morphdom` via [scripts/build.mjs](scripts/build.mjs).
 - `npm test` — run automated unit/integration tests in [tests/visualizer.test.mjs](tests/visualizer.test.mjs) via `node --test`.
 
-**Important**: `lib/` is tracked in git so local `dsh plugin --profile desktop add` works directly from checkout without requiring a separate build step. Always re-run `npm run typecheck && npm run build && npm test` after editing `src/`, `assets/*.css`, or `scripts/build.mjs`.
+**Important**: `lib/` is tracked in git so local `dsh plugin --profile desktop add` works directly from checkout without requiring a separate build step. Always re-run `npm run typecheck && npm run build && npm test` after editing `src/`, `assets/*.css`, `package.json`, or `scripts/build.mjs`.
 
 ## Repository Map
 
@@ -29,36 +32,45 @@ Run all commands from the repository root:
 - [assets/01-root-vars.css](assets/01-root-vars.css), [assets/02-widget-base.css](assets/02-widget-base.css), [assets/03-root-typography.css](assets/03-root-typography.css), [assets/05-theme-static-root.css](assets/05-theme-static-root.css) — canonical widget stylesheet layers inlined at build time by [src/client/widget-html.ts](src/client/widget-html.ts). Do not invent a duplicate color palette in JS/TS.
 - [assets/visualizer.skill.md](assets/visualizer.skill.md) — standalone routing skill template to copy manually to `$DSH_HOME/skills/visualizer.md`.
 - [src/guide.ts](src/guide.ts) — parses `<!-- source: ... -->` sections, validates expected keys, maps modules (`diagram`, `mockup`, `interactive`, `chart`, `art`), and deduplicates sections.
-- [src/index.ts](src/index.ts) — defines and registers `visualizer_read_me` and `render_widget`. `render_widget` returns only `{ ok: true, title }` so large HTML payloads are not echoed back into model context.
-- [src/client/widget-stream.ts](src/client/widget-stream.ts) — `sanitizeStreamingMarkup` (for `preparing` streaming chunks) and `parseSettledWidget` (ordered external CDN script descriptors + inline scripts, preserving non-JS data `<script>` blocks).
+- [src/widget-record.ts](src/widget-record.ts) — shared Node/browser-safe constants (`PLUGIN_WIDGET_EVENT_TYPE = 'plugin:visualizer/widget'`), `VisualizerWidgetRecord` type, and `isVisualizerWidgetRecord` runtime guard.
+- [src/index.ts](src/index.ts) — defines and registers `visualizer_read_me` and `render_widget`. Resolves the open turn (via optional `agents.turnBoundaryOf` or event-log scan) and cwd, appends `plugin:visualizer/widget`, and keeps tool output minimal (`{ ok: true, title }`).
+- [src/client/index.ts](src/client/index.ts) — client Cordis plugin (`inject = ['slots', 'sessions', 'uiConversation']`); mounts CSS/locales, registers `visualizerDefinition`, and wires `conversation.chat.turnTail` and `tool.call.toolview`.
+- [src/client/turn-widgets.ts](src/client/turn-widgets.ts) — `uiConversation` turn projection (`visualizerDefinition`, `kind: 'visualizer'`) deduplicating per-turn widgets by `id` and preserving `buildLocationData` reference stability.
+- [src/client/VisualizerTurnTail.tsx](src/client/VisualizerTurnTail.tsx) — `conversation.chat.turnTail` renderer stacking each Turn's widgets vertically (`16px` gap, full-width, unconstrained height) via `WidgetSandbox`.
+- [src/client/WidgetSandbox.tsx](src/client/WidgetSandbox.tsx) — reusable sandboxed `<iframe>` host managing `srcDoc`, theme sync, image asset proxying, height resizing (`ResizeObserver`), `window.sendPrompt`, and `widget:revoke-assets` cleanup.
+- [src/client/WidgetToolView.tsx](src/client/WidgetToolView.tsx) & [src/client/GuideToolView.tsx](src/client/GuideToolView.tsx) — compact `DisclosureRow` process-row views for `tool.call.toolview` (`WidgetToolView` shows status + widget title only, never an inline `<iframe>`, expanding only on error/interruption).
+- [src/client/locales.ts](src/client/locales.ts) & [src/client/styles.ts](src/client/styles.ts) — runtime bilingual (`en`/`zh`) copy resolver (integrating optional `ctx.get('locale')` with standalone fallback) and injected host stylesheet rules.
+- [src/client/widget-stream.ts](src/client/widget-stream.ts) — `sanitizeStreamingMarkup` and `parseSettledWidget` (ordered external CDN script descriptors + inline scripts, preserving non-JS data `<script>` blocks).
 - [src/client/widget-theme.ts](src/client/widget-theme.ts) — observes `body[data-ds-dark-theme]` and maps `--dsw-alias-*` tokens to `--color-background-*`, `--color-text-*`, and `--color-border-*`.
 - [src/client/widget-images.ts](src/client/widget-images.ts) — scans local `<img src>` / `<image href|xlink:href>` references, resolves against `cwd` / `home`, and fetches authenticated blobs via parent `/api/file?path=...`.
 - [src/client/widget-html.ts](src/client/widget-html.ts) — generates iframe `srcdoc` with CSP, ordered CSS layers (`05` → `03` → `01` → `02` + minimal host styles), `<div id="root"></div>`, bundled `morphdom`, `applyWidgetTheme`, overridden `window.matchMedia`, debounced `ResizeObserver` (`[20, 2400]`), `window.sendPrompt`, and Blob URL lifecycle management.
-- [src/client/WidgetToolView.tsx](src/client/WidgetToolView.tsx) & [src/client/GuideToolView.tsx](src/client/GuideToolView.tsx) — React views for `tool.call.toolview`.
-- [src/types/ambient.d.ts](src/types/ambient.d.ts) & [src/types/client.ts](src/types/client.ts) — ambient declarations (`*.css`, `virtual:morphdom`, `@deepseek-ai/dsh-client-ui-primitives`) and Client slot/session contracts.
+- [src/types/ambient.d.ts](src/types/ambient.d.ts) & [src/types/client.ts](src/types/client.ts) — ambient declarations (`*.css`, `virtual:morphdom`, `@deepseek-ai/dsh-client-ui-primitives`) and Client slot/session/`uiConversation` contracts.
 
 ## Architecture & DSH Constraints
 
-1. **Client External Baseline (`PLATFORM_MODULES`)**
+1. **Client External Baseline (`PLATFORM_MODULES`) & Boot Order (`dsh.client.inject`)**
    - [scripts/build.mjs](scripts/build.mjs) rejects any Client external import outside DSH's `PLATFORM_MODULES` list (`react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `@deepseek-ai/cordis`, `zod`, `@tanstack/react-virtual`, `@deepseek-ai/dsh-client-store`, `@deepseek-ai/dsh-client-ui-slots`, `@deepseek-ai/dsh-client-ui-primitives`, `@deepseek-ai/dsh-client-ui-dockkit`).
    - Bundle any browser helper libraries (like `morphdom`) directly into `lib/client.js` and keep them in `devDependencies`, not runtime `dependencies`.
    - Use `import * as React from 'react'` or named imports in `src/client/` (never bare `import React from 'react'`, since Vite module-namespace objects in DSH's module table do not guarantee `__esModule`).
+   - Keep `dsh.client.inject` in [package.json](package.json) aligned with core UI dependencies (`@deepseek-ai/dsh-client-ui-conversation`, `@deepseek-ai/dsh-client-ui-chat`, `@deepseek-ai/dsh-client-ui-renderer`, `@deepseek-ai/dsh-client-ui-tool`, `@deepseek-ai/dsh-client-locale`, `@deepseek-ai/dsh-api-remotes`) so their bundles arrive before this plugin materializes. Keep optional services (`locale`, `remote`) accessed via `ctx.get(...)` rather than hard Cordis `inject` so lightweight test harnesses still run cleanly.
 
-2. **Host `peerDependencies` & Tool Schema Subset**
-   - `@deepseek-ai/cordis` and `@deepseek-ai/dsh-tools` must remain in `peerDependencies` so DSH routes linked plugin imports to the host runtime installation.
+2. **Host `peerDependencies`, Durable Plugin Events & Tool Schema Subset**
+   - `@deepseek-ai/cordis`, `@deepseek-ai/dsh-session`, and `@deepseek-ai/dsh-tools` must remain in `peerDependencies` (and in Host `external` inside [scripts/build.mjs](scripts/build.mjs)) so DSH routes linked plugin imports (`routeLinked`) to the host runtime installation.
+   - In DSH `0.2.2+`, session persistence validation rejects non-core event types on reload unless `event.ignorable === true`. Use the `plugin:` prefix (`plugin:visualizer/widget`) and call `@deepseek-ai/dsh-session`'s `appendPluginRecord` via namespace import (`import * as dshSession`) when available on a real `Session` instance (falling back to `session.append` for mocks/older local dev deps), always attaching numeric `turn` when an active turn is open so `uiConversation` (`ConversationLocationIndex` + `visualizerDefinition`) can index it into the Turn.
    - `defineTool` schemas only support DSH's restricted JSON Schema subset (`type`, `oneOf`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, plus annotation fields). Object schemas must declare `additionalProperties` explicitly. Keywords like `minItems` throw `JsonSchemaError`; validate non-empty arrays or custom constraints inside `execute` using `ToolArgsError`.
 
 3. **Sandbox & Security Rules**
-   - `<iframe sandbox="allow-scripts">` in `WidgetToolView` must **never** add `allow-same-origin`.
+   - `<iframe sandbox="allow-scripts">` in [src/client/WidgetSandbox.tsx](src/client/WidgetSandbox.tsx) must **never** add `allow-same-origin`.
    - Because an opaque sandbox origin cannot load parent-created `blob:` URLs, parent fetches `/api/file?path=...`, transfers `ArrayBuffer` + `mimeType` over `postMessage`, and the iframe creates/revokes its own `URL.createObjectURL(...)`.
    - Every `postMessage` handler (both parent and iframe) must verify `event.source` and `frameId`.
 
 4. **Theme, Streaming, and Hook Discipline**
    - Preserve the inverse border strength mapping in [src/client/widget-theme.ts](src/client/widget-theme.ts): `--dsw-alias-border-l4` (strongest) → `--color-border-primary`, `--dsw-alias-border-l3` → `--color-border-secondary`, `--dsw-alias-border-l2` → `--color-border-tertiary` (which feeds `--border`).
-   - Always read `block.args.text(...)` / `block.args.value(...)` during React render so DSH `PartialArguments` keeps live-streaming subscriptions active. Keep `srcDoc` stable across `preparing` → `start` → `result` transitions and guard `mode: 'final'` script execution (`settledCodeSentRef`) so scripts execute once.
-   - CSS injected inside `WidgetToolView` depends strictly on `<div id="root"></div>` and layer order `05` → `03` → `01` → `02`.
+   - Always read `block.args.text(...)` / `block.args.value(...)` during React render in [src/client/WidgetToolView.tsx](src/client/WidgetToolView.tsx) and [src/client/GuideToolView.tsx](src/client/GuideToolView.tsx) so DSH `PartialArguments` keeps live-streaming subscriptions active. In [src/client/WidgetSandbox.tsx](src/client/WidgetSandbox.tsx), keep `srcDoc` stable across `preparing` → `start` → `result` transitions and guard `mode: 'final'` script execution (`settledCodeSentRef`) so scripts execute once; in [src/client/VisualizerTurnTail.tsx](src/client/VisualizerTurnTail.tsx), invoke all React hooks unconditionally before checking empty widget lists.
+   - CSS injected inside [src/client/WidgetSandbox.tsx](src/client/WidgetSandbox.tsx) depends strictly on `<div id="root"></div>` and layer order `05` → `03` → `01` → `02`.
 
 5. **CLI Installation (Local Desktop Testing)**
    - Ensure DeepSeek Harness Desktop is completely closed before modifying the `desktop` profile:
      - Install: `dsh plugin --profile desktop add <repo-path>`
      - Remove: `dsh plugin --profile desktop remove dsh-plugin-visualizer`
+   - When linked via `link:<repo-path>` in the `desktop` profile, rebuilding `lib/` and restarting DSH Desktop picks up `package.json`, `lib/index.js`, and `lib/client.js` directly.
