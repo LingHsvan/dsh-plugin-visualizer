@@ -2,7 +2,7 @@
 
 中文 | [English](./README_EN.md)
 
-适用于 **DeepSeek Harness (DSH)** Desktop 与 Web 的内联可视化 Cordis Bundle 插件（当前版本 `0.1.3`）。支持在对话正文中以隔离沙箱直接渲染 HTML 交互组件、SVG 示意图、UI 原型、Chart.js 图表与 D3 可视化视图。
+适用于 **DeepSeek Harness (DSH)** Desktop 与 Web 的内联可视化 Cordis Bundle 插件（当前版本 `0.1.4`）。支持在对话正文中以隔离沙箱直接渲染 HTML 交互组件、SVG 示意图、UI 原型、Chart.js 图表与 D3 可视化视图。
 
 ## 核心特性
 

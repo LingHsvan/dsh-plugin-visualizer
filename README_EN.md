@@ -2,7 +2,7 @@
 
 [中文](./README.md) | English
 
-An inline visualization Cordis Bundle plugin for **DeepSeek Harness (DSH)** Desktop and Web (current version `0.1.3`). It renders interactive HTML widgets, SVG diagrams, UI mockups, Chart.js charts, and D3 visualizations directly in the conversation flow inside an isolated sandbox.
+An inline visualization Cordis Bundle plugin for **DeepSeek Harness (DSH)** Desktop and Web (current version `0.1.4`). It renders interactive HTML widgets, SVG diagrams, UI mockups, Chart.js charts, and D3 visualizations directly in the conversation flow inside an isolated sandbox.
 
 ## Key Features
 
