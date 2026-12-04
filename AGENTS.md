@@ -8,8 +8,9 @@ This repository is a standalone **DeepSeek Harness (DSH) Cordis Bundle plugin** 
 
 - **Package identity**: `dsh-plugin-visualizer` ([package.json](package.json), [cordis.patch.yml](cordis.patch.yml))
 - **Host entrypoint (`.`)**: [src/index.ts](src/index.ts) → built to `lib/index.js` (ESM, Node 22)
-  - Registers `visualizer_read_me` and `render_widget` via `ctx.tools.register(defineTool(...))`.
-  - When `exec.agent?.session` is present, `render_widget` writes a durable `plugin:visualizer/widget` session record (`{ id, turn?, callId?, title, widget_code, cwd? }`) via `appendPluginRecord` (falling back to `session.append` for mocks) while returning only `{ ok: true, title }`.
+  - Registers `visualizer_read_me` and `render_widget` via `ctx.tools.register(defineTool(...))`, and registers the bundled `visualizer` skill through `ctx.skills.registerProvider(...)`.
+  - When `exec.agent?.session` is present, `render_widget` first requires a successful `visualizer_read_me` call in the current tools instance (cached by session) or in Native/PTC session history; otherwise it throws `ToolArgsError` without writing a widget record.
+  - After that check, `render_widget` writes a durable `plugin:visualizer/widget` session record (`{ id, turn?, callId?, title, widget_code, cwd? }`) via `appendPluginRecord` (falling back to `session.append` for mocks) while returning only `{ ok: true, title }`. Calls without a session retain this return behavior without a persistence or guide-read check.
 - **Client entrypoint (`./client`)**: [src/client/index.ts](src/client/index.ts) → built to `lib/client.js` (CJS inside `window.__ModuleLoader__.load`, browser)
   - Registers `visualizerDefinition` with `ctx.uiConversation.events.register(...)` to project each `plugin:visualizer/widget` event (or legacy `render_widget` tool lifecycle) into an individual `ChatConversationViewNode`.
   - Mounts `VisualizerChatNode` into the keyed `conversation.chat.node` slot under `visualizer-widget`; `buildViewNode` uses `target: 'chat'`, `groupTree: 'turn'`, and `anchorSeq` to render each widget full-width and full-height at its exact message-flow position outside collapsible process groups.
@@ -30,8 +31,9 @@ Run all commands from the repository root:
 
 - [assets/visualizer-guidelines.md](assets/visualizer-guidelines.md) — runtime guidelines read by Host [src/guide.ts](src/guide.ts) via `<!-- source: SectionName -->` markers. Trailing `---` divider and appendix sections are stripped automatically on parse.
 - [assets/01-root-vars.css](assets/01-root-vars.css), [assets/02-widget-base.css](assets/02-widget-base.css), [assets/03-root-typography.css](assets/03-root-typography.css), [assets/05-theme-static-root.css](assets/05-theme-static-root.css) — canonical widget stylesheet layers inlined at build time by [src/client/widget-html.ts](src/client/widget-html.ts). Do not invent a duplicate color palette in JS/TS.
-- [assets/visualizer.skill.md](assets/visualizer.skill.md) — standalone routing skill template to copy manually to `$DSH_HOME/skills/visualizer.md`.
+- [assets/visualizer.skill.md](assets/visualizer.skill.md) — single source of truth for the routing skill, automatically registered by the Host at runtime through `ctx.skills.registerProvider(...)` as a bundled skill and cleaned up on unload; users no longer copy it manually to `$DSH_HOME/skills/visualizer.md`.
 - [src/guide.ts](src/guide.ts) — parses `<!-- source: ... -->` sections, validates expected keys, maps modules (`diagram`, `mockup`, `interactive`, `chart`, `art`), and deduplicates sections.
+- [src/skill.ts](src/skill.ts) — parses the skill frontmatter/body, exposes the assets directory as its resource base, and registers the bundled provider at rank 600 without importing `@deepseek-ai/dsh-skill` at runtime.
 - [src/widget-record.ts](src/widget-record.ts) — shared Node/browser-safe constants (`PLUGIN_WIDGET_EVENT_TYPE = 'plugin:visualizer/widget'`), `VisualizerWidgetRecord` type, and `isVisualizerWidgetRecord` runtime guard.
 - [src/index.ts](src/index.ts) — defines and registers `visualizer_read_me` and `render_widget`. Resolves the open turn (via optional `agents.turnBoundaryOf` or event-log scan) and cwd, appends `plugin:visualizer/widget`, and keeps tool output minimal (`{ ok: true, title }`).
 - [src/client/index.ts](src/client/index.ts) — client Cordis plugin (`inject = ['slots', 'sessions', 'uiConversation']`); mounts CSS/locales, registers `visualizerDefinition`, and wires `conversation.chat.node` and `tool.call.toolview`.
