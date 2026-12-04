@@ -10,9 +10,10 @@ import {
   type VisualizerModule,
 } from './guide.js'
 import { PLUGIN_WIDGET_EVENT_TYPE, type VisualizerWidgetRecord } from './widget-record.js'
+import { registerVisualizerSkillProvider } from './skill.js'
 
 export const name = 'dsh-plugin-visualizer'
-export const inject = ['tools'] as const
+export const inject = ['tools', 'skills'] as const
 
 interface SessionEventLike {
   readonly type?: unknown
@@ -102,6 +103,51 @@ function appendWidgetRecord(session: SessionLike, payload: VisualizerWidgetRecor
   }
 }
 
+function hasSuccessfulGuideRead(session: SessionLike): boolean {
+  const events =
+    typeof session.snapshotEvents === 'function'
+      ? session.snapshotEvents()
+      : Array.isArray(session.events)
+        ? session.events
+        : undefined
+  if (!Array.isArray(events)) return false
+
+  const nativeCallIds = new Set<string>()
+  for (const event of events) {
+    if (!event) continue
+    const data = event.data as
+      | {
+          readonly name?: unknown
+          readonly callId?: unknown
+          readonly isError?: unknown
+          readonly message?: { readonly callId?: unknown; readonly isError?: unknown }
+        }
+      | undefined
+    if (
+      event.type === 'tool/ptc-dispatch' &&
+      data?.name === 'visualizer_read_me' &&
+      data.isError === false
+    ) {
+      return true
+    }
+    if (event.type === 'tool/call' && data?.name === 'visualizer_read_me' && typeof data.callId === 'string') {
+      nativeCallIds.add(data.callId)
+      continue
+    }
+    if (event.type === 'tool/result') {
+      const message = data?.message
+      if (
+        typeof message?.callId === 'string' &&
+        nativeCallIds.has(message.callId) &&
+        message.isError !== true
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 export interface CreateVisualizerToolsOptions {
   readonly guidePath?: string
   readonly resolveTurn?: (session: unknown) => number | undefined
@@ -109,6 +155,7 @@ export interface CreateVisualizerToolsOptions {
 
 export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
   let cachedSectionsPromise: Promise<Map<string, string>> | undefined
+  const guideReadSessions = new WeakSet<object>()
 
   const getSections = async (): Promise<Map<string, string>> => {
     if (!cachedSectionsPromise) {
@@ -123,7 +170,7 @@ export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
   const readMeTool = defineTool({
     name: 'visualizer_read_me',
     description:
-      'Load visual design rules before calling `render_widget`. Call this tool whenever you need to render a diagram, flowchart, architecture diagram, interactive widget, UI mockup, Chart.js/D3 chart, or SVG illustration. Pass all applicable modules (`diagram`, `mockup`, `interactive`, `chart`, `art`), then call `render_widget` with a pure visual HTML/SVG fragment and keep explanatory prose in your normal assistant response.',
+      'Load visual design rules before calling `render_widget`. Call this tool whenever you need to render a diagram, flowchart, architecture diagram, interactive widget, UI mockup, Chart.js/D3 chart, or SVG illustration. Pass all applicable modules (`diagram`, `mockup`, `interactive`, `chart`, `art`), follow all palette, SVG, and responsive layout rules from the guide, then call `render_widget` with a pure visual HTML/SVG fragment and keep explanatory prose in your normal assistant response.',
     parameters: {
       modules: {
         type: 'array',
@@ -183,6 +230,10 @@ export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
       const sections = await getSections()
       exec.signal?.throwIfAborted?.()
       const { sectionNames, guide } = buildVisualizerGuide(sections, modules)
+      const session = (exec.agent as { readonly session?: SessionLike } | undefined)?.session
+      if (session) {
+        guideReadSessions.add(session)
+      }
       return {
         modules,
         sections: sectionNames,
@@ -194,7 +245,7 @@ export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
   const renderWidgetTool = defineTool({
     name: 'render_widget',
     description:
-      'Render an interactive HTML/SVG/Chart.js/D3 visual widget inline in the conversation UI. Always call `visualizer_read_me` first so your markup uses the exact CSS variables, theme-aware palette, and SVG setup rules. Pass raw HTML/SVG fragment (plus inline `<style>` / `<script>` tags if needed) inside `widget_code`, without markdown code fences or `<!DOCTYPE>` wrappers; write all narrative explanations in regular reply text.',
+      'Render an interactive HTML/SVG/Chart.js/D3 visual widget inline in the conversation UI. Always call `visualizer_read_me` first so your markup uses the exact CSS variables, theme-aware palette, SVG setup, and responsive layout rules. Pass raw HTML/SVG fragment (plus inline `<style>` / `<script>` tags if needed) inside `widget_code`, without markdown code fences or `<!DOCTYPE>` wrappers; write all narrative explanations in regular reply text.',
     parameters: {
       title: {
         type: 'string',
@@ -236,6 +287,14 @@ export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
       const title = args.title.trim()
       const session = (exec.agent as { readonly session?: SessionLike } | undefined)?.session
       if (session) {
+        if (!guideReadSessions.has(session)) {
+          if (!hasSuccessfulGuideRead(session)) {
+            throw new ToolArgsError([
+              'Call `visualizer_read_me` with all applicable modules before calling `render_widget`.',
+            ])
+          }
+          guideReadSessions.add(session)
+        }
         const turn = options?.resolveTurn?.(session) ?? resolveTurnFromSession(session)
         const cwd = resolveSessionCwd(session)
         const payload: VisualizerWidgetRecord = {
@@ -259,6 +318,7 @@ export function createVisualizerTools(options?: CreateVisualizerToolsOptions) {
 }
 
 export function apply(ctx: Context): void {
+  registerVisualizerSkillProvider(ctx)
   const tools = createVisualizerTools({
     resolveTurn: (session) => resolveTurnFromContext(ctx, session),
   })

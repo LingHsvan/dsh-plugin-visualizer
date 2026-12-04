@@ -85,6 +85,81 @@ test('Host guide parser & module mapping match WorkBuddy specification', async (
   assert.ok(deduped.guide.includes('\n\n---\n\n'))
 })
 
+test('Host bundled SkillProvider parses assets and disposes cleanly', async () => {
+  const hostMod = await import(new URL('../lib/index.js', import.meta.url).href)
+  const providers = new Map()
+  const providerDisposers = []
+  const registeredTools = []
+
+  hostMod.apply({
+    tools: {
+      register(def) {
+        registeredTools.push(def)
+        return () => {}
+      },
+    },
+    skills: {
+      registerProvider(create) {
+        const lifecycle = new AbortController()
+        const provider = create({ signal: lifecycle.signal, invalidate() {} })
+        providers.set(provider.name, provider)
+        const dispose = () => {
+          providers.delete(provider.name)
+          lifecycle.abort(new Error('disposed'))
+        }
+        providerDisposers.push(dispose)
+        return dispose
+      },
+    },
+  })
+
+  assert.equal(registeredTools.length, 2)
+  assert.equal(providers.size, 1)
+  const provider = providers.get('dsh-plugin-visualizer')
+  assert.ok(provider)
+  assert.equal(provider.name, 'dsh-plugin-visualizer')
+
+  const candidates = await provider.list()
+  assert.equal(candidates.length, 1)
+  const candidate = candidates[0]
+  const rawSkill = await readFile(resolve(rootDir, 'assets/visualizer.skill.md'), 'utf8')
+  const parsedSource = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(rawSkill)
+  assert.ok(parsedSource)
+  const expectedName = /^name:\s*(.+)$/m.exec(parsedSource[1])?.[1]?.trim()
+  const expectedDescription = /^description:\s*(.+)$/m.exec(parsedSource[1])?.[1]?.trim()
+  const expectedBody = parsedSource[2].trim()
+
+  assert.equal(candidate.name, 'visualizer')
+  assert.equal(candidate.name, expectedName)
+  assert.equal(candidate.description, expectedDescription)
+  assert.equal(candidate.provider, 'dsh-plugin-visualizer')
+  assert.equal(candidate.source, 'bundled')
+  assert.equal(candidate.rank, 600)
+  assert.deepEqual({ ...candidate.invocation }, { modelInvocable: true, userInvocable: true })
+  assert.deepEqual(candidate.resourceBase, {
+    kind: 'directory',
+    path: fileURLToPath(new URL('../assets/', import.meta.url)),
+  })
+  assert.ok(candidate.locator instanceof URL)
+  assert.equal(fileURLToPath(candidate.locator), resolve(rootDir, 'assets/visualizer.skill.md'))
+
+  const definition = await provider.get(candidate, { signal: new AbortController().signal })
+  assert.equal(definition.name, expectedName)
+  assert.equal(definition.description, expectedDescription)
+  assert.equal(definition.provider, 'dsh-plugin-visualizer')
+  assert.equal(definition.source, 'bundled')
+  assert.equal(definition.content, expectedBody)
+  assert.ok(!definition.content.includes('name: visualizer'))
+
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(() => provider.get(candidate, { signal: aborted.signal }), { name: 'AbortError' })
+
+  assert.equal(providerDisposers.length, 1)
+  providerDisposers[0]()
+  assert.equal(providers.size, 0)
+})
+
 test('Host tools pass DSH JSON Schema validation and enforce compact outputs', async () => {
   const hostMod = await import(new URL('../lib/index.js', import.meta.url).href)
   const registered = []
@@ -95,16 +170,23 @@ test('Host tools pass DSH JSON Schema validation and enforce compact outputs', a
         return () => {}
       },
     },
+    skills: {
+      registerProvider() {
+        return () => {}
+      },
+    },
   }
 
   hostMod.apply(mockCtx)
   assert.equal(hostMod.name, 'dsh-plugin-visualizer')
-  assert.deepEqual([...hostMod.inject], ['tools'])
+  assert.deepEqual([...hostMod.inject], ['tools', 'skills'])
   assert.equal(registered.length, 2)
 
   const readMe = registered.find((t) => t.name === 'visualizer_read_me')
   const renderWidget = registered.find((t) => t.name === 'render_widget')
   assert.ok(readMe && renderWidget)
+  assert.match(readMe.description, /responsive layout rules/)
+  assert.match(renderWidget.description, /responsive layout rules/)
 
   // Validate compiled schemas cleanly via @deepseek-ai/dsh-tools validator.
   assertSupportedJsonSchema(readMe.parameters)
@@ -170,9 +252,15 @@ test('Host render_widget emits durable plugin:visualizer/widget event when sessi
         return () => {}
       },
     },
+    skills: {
+      registerProvider() {
+        return () => {}
+      },
+    },
   })
+  const readMe = registeredTools.find((t) => t.name === 'visualizer_read_me')
   const renderWidget = registeredTools.find((t) => t.name === 'render_widget')
-  assert.ok(renderWidget)
+  assert.ok(readMe && renderWidget)
 
   const appended = []
   const mockSessionWithOpenTurn = {
@@ -189,6 +277,10 @@ test('Host render_widget emits durable plugin:visualizer/widget event when sessi
     },
   }
 
+  await readMe.execute(
+    { modules: ['chart'] },
+    { signal: new AbortController().signal, agent: { session: mockSessionWithOpenTurn } },
+  )
   const res = await renderWidget.execute(
     { title: '  Revenue Trend  ', widget_code: '<div>chart</div>' },
     {
@@ -240,7 +332,13 @@ test('Host render_widget emits durable plugin:visualizer/widget event when sessi
         return () => {}
       },
     },
+    skills: {
+      registerProvider() {
+        return () => {}
+      },
+    },
   })
+  const agentReadMe = agentTools.find((t) => t.name === 'visualizer_read_me')
   const agentRenderWidget = agentTools.find((t) => t.name === 'render_widget')
   const agentAppended = []
   const closedMockSession = {
@@ -254,6 +352,10 @@ test('Host render_widget emits durable plugin:visualizer/widget event when sessi
       agentAppended.push({ type, data })
     },
   }
+  await agentReadMe.execute(
+    { modules: ['diagram'] },
+    { signal: new AbortController().signal, agent: { session: closedMockSession } },
+  )
   await agentRenderWidget.execute(
     { title: 'First', widget_code: '<svg id="a"></svg>' },
     { signal: new AbortController().signal, agent: { session: closedMockSession } },
@@ -266,6 +368,126 @@ test('Host render_widget emits durable plugin:visualizer/widget event when sessi
   assert.equal(agentAppended[0].data.turn, 7)
   assert.equal(agentAppended[1].data.turn, 7)
   assert.notEqual(agentAppended[0].data.id, agentAppended[1].data.id)
+})
+
+test('Host render_widget enforces a successful visualizer_read_me per session', async (t) => {
+  const hostMod = await import(new URL('../lib/index.js', import.meta.url).href)
+  const setup = () => {
+    const tools = []
+    hostMod.apply({
+      tools: {
+        register(def) {
+          tools.push(def)
+          return () => {}
+        },
+      },
+      skills: {
+        registerProvider() {
+          return () => {}
+        },
+      },
+    })
+    return {
+      readMe: tools.find((tool) => tool.name === 'visualizer_read_me'),
+      renderWidget: tools.find((tool) => tool.name === 'render_widget'),
+    }
+  }
+  const execFor = (session) => ({ signal: new AbortController().signal, agent: { session } })
+  const widgetArgs = { title: 'Guarded Diagram', widget_code: '<svg viewBox="0 0 10 10"></svg>' }
+
+  const unread = setup()
+  const unreadAppended = []
+  const unreadSession = {
+    append(type, data) {
+      unreadAppended.push({ type, data })
+    },
+  }
+  await assert.rejects(
+    () => unread.renderWidget.execute(widgetArgs, execFor(unreadSession)),
+    (error) => {
+      assert.ok(error instanceof ToolArgsError)
+      assert.match(error.message, /Call `visualizer_read_me` with all applicable modules/)
+      return true
+    },
+  )
+  assert.equal(unreadAppended.length, 0)
+
+  const sameSession = setup()
+  const sameSessionAppended = []
+  const session = {
+    append(type, data) {
+      sameSessionAppended.push({ type, data })
+    },
+  }
+  await sameSession.readMe.execute({ modules: ['diagram'] }, execFor(session))
+  assert.deepEqual(await sameSession.renderWidget.execute(widgetArgs, execFor(session)), {
+    ok: true,
+    title: 'Guarded Diagram',
+  })
+  assert.equal(sameSessionAppended.length, 1)
+  assert.equal(sameSessionAppended[0].type, 'plugin:visualizer/widget')
+
+  const withoutSession = setup()
+  assert.deepEqual(
+    await withoutSession.renderWidget.execute(widgetArgs, { signal: new AbortController().signal }),
+    { ok: true, title: 'Guarded Diagram' },
+  )
+
+  const reloadCases = [
+    {
+      name: 'Native successful call is accepted',
+      accepted: true,
+      events: [
+        { type: 'tool/call', data: { name: 'visualizer_read_me', callId: 'native-ok' } },
+        { type: 'tool/result', data: { message: { callId: 'native-ok', isError: false } } },
+      ],
+    },
+    {
+      name: 'Native failed call is rejected',
+      accepted: false,
+      events: [
+        { type: 'tool/call', data: { name: 'visualizer_read_me', callId: 'native-error' } },
+        { type: 'tool/result', data: { message: { callId: 'native-error', isError: true } } },
+      ],
+    },
+    {
+      name: 'PTC successful dispatch is accepted',
+      accepted: true,
+      events: [
+        { type: 'tool/ptc-dispatch', data: { name: 'visualizer_read_me', isError: false } },
+      ],
+    },
+    {
+      name: 'PTC failed dispatch is rejected',
+      accepted: false,
+      events: [
+        { type: 'tool/ptc-dispatch', data: { name: 'visualizer_read_me', isError: true } },
+      ],
+    },
+  ]
+
+  for (const reloadCase of reloadCases) {
+    await t.test(reloadCase.name, async () => {
+      const reloaded = setup()
+      const appended = []
+      const reloadedSession = {
+        snapshotEvents() {
+          return reloadCase.events
+        },
+        append(type, data) {
+          appended.push({ type, data })
+        },
+      }
+      const execute = () => reloaded.renderWidget.execute(widgetArgs, execFor(reloadedSession))
+      if (reloadCase.accepted) {
+        assert.deepEqual(await execute(), { ok: true, title: 'Guarded Diagram' })
+        assert.equal(appended.length, 1)
+      } else {
+        await assert.rejects(execute, ToolArgsError)
+        assert.equal(appended.length, 0)
+      }
+    })
+  }
 })
 
 test('Client bundle registers chat node renderer, compact status row, and conversation event definition', async () => {
@@ -502,7 +724,7 @@ test('Client bundle registers chat node renderer, compact status row, and conver
       call: null,
       content: [],
       isError: true,
-      error: { name: 'ToolArgsError', code: 'TOOL_ARGS_INVALID', reason: 'widget_code must be non-empty' },
+      error: { name: 'ToolArgsError', code: 'INVALID_ARGS', reason: 'widget_code must be non-empty' },
     },
   })
   assert.equal(errorRowTree.type, DisclosureRowSymbol)
