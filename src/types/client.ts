@@ -67,25 +67,6 @@ export type ToolCallPhaseViewProps =
 
 export type ToolCallViewProps = ToolCallCommonViewProps & ToolCallPhaseViewProps
 
-export interface TurnDataStore {
-  get(key: string): unknown
-}
-
-export interface TurnLocation {
-  readonly data: TurnDataStore
-}
-
-export interface TurnTailOwnerProps {
-  readonly turn: TurnLocation
-  readonly seq: number
-  readonly openFile: (path: string) => void
-}
-
-export interface TurnTailViewProps extends TurnTailOwnerProps {
-  readonly sessionId: string
-  readonly useSessions?: (<T>(selector: (state: { byId: Record<string, { cwd?: string } | undefined> }) => T) => T) | undefined
-}
-
 export interface ChatNodeViewProps {
   readonly node: {
     readonly kind: string

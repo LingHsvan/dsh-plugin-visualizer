@@ -155,8 +155,18 @@ function joinAndNormalizeBasePath(baseDir: string, relativePath: string): string
 /**
  * Resolve a local asset reference (`img[src]` or `image[href]`) into an absolute
  * filesystem path suitable for `/api/file?path=...`, using session `cwd` / `home` when relative.
+ *
+ * References or resolved paths containing a NUL byte are rejected outright so a
+ * crafted `img src` cannot smuggle a truncated path past `/api/file?path=...`.
  */
 export function resolveLocalAssetPath(rawRef: string, cwd?: string, home?: string): string | null {
+  if (rawRef.includes('\0')) return null
+  const resolved = resolveLocalAssetPathUnsafe(rawRef, cwd, home)
+  if (!resolved || resolved.includes('\0')) return null
+  return resolved
+}
+
+function resolveLocalAssetPathUnsafe(rawRef: string, cwd?: string, home?: string): string | null {
   let candidate = rawRef.trim()
   if (!isLocalAssetRef(candidate)) return null
 
@@ -193,6 +203,35 @@ export interface ProxiedImagePayload {
   readonly mimeType: string
 }
 
+/**
+ * Image MIME types allowed to be proxied into the sandboxed widget iframe.
+ *
+ * `/api/file` performs no MIME-category filtering and serves text/unknown files as
+ * `text/plain` / `text/html` / `application/octet-stream`, so every response must be
+ * checked against this allowlist before its bytes are forwarded into the sandbox.
+ */
+export const ALLOWED_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  'image/svg+xml',
+])
+
+/** Normalize a `Content-Type` / `blob.type` value (drop parameters, case, whitespace). */
+function normalizeMimeType(mimeType: string): string {
+  return mimeType.split(';')[0]?.trim().toLowerCase() ?? ''
+}
+
+/** Return `true` only for MIME types on the image allowlist. */
+export function isAllowedImageMimeType(mimeType: string): boolean {
+  return ALLOWED_IMAGE_MIME_TYPES.has(normalizeMimeType(mimeType))
+}
+
 export async function fetchLocalWorkspaceImages(
   markup: string,
   options: {
@@ -216,11 +255,19 @@ export async function fetchLocalWorkspaceImages(
       try {
         const res = await fetch(apiUrl, { signal: options.signal })
         if (!res.ok || options.signal.aborted) return
+
+        // Reject non-image responses before reading the body.
+        const headerMime = res.headers.get('content-type')
+        if (headerMime && !isAllowedImageMimeType(headerMime)) return
+
         const blob = await res.blob()
         if (options.signal.aborted) return
+
+        const mimeType = normalizeMimeType(headerMime || blob.type || '')
+        if (!isAllowedImageMimeType(mimeType)) return
+
         const buffer = await blob.arrayBuffer()
         if (options.signal.aborted) return
-        const mimeType = blob.type || res.headers.get('content-type') || 'application/octet-stream'
         options.onAssetLoaded({ rawPath, absPath, buffer, mimeType })
       } catch {
         // Ignore aborted or missing local files so the rest of the widget still renders.

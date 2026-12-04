@@ -69,7 +69,7 @@ export function translateVisualizer(
 }
 
 export function useVisualizerTranslator(localeService?: ClientLocaleService): VisualizerTranslator {
-  const [, setRevision] = React.useState(0)
+  const [revision, setRevision] = React.useState(0)
 
   React.useEffect(() => {
     if (!localeService || typeof localeService.subscribe !== 'function') return
@@ -78,15 +78,27 @@ export function useVisualizerTranslator(localeService?: ClientLocaleService): Vi
     })
   }, [localeService])
 
+  // `localeService.bind(ns)` returns a stable per-namespace function, so cache it by
+  // service identity instead of re-binding on every `t(key)` call.
+  const bound = React.useMemo(
+    () =>
+      localeService && typeof localeService.bind === 'function'
+        ? localeService.bind(VISUALIZER_LOCALE_NS)
+        : undefined,
+    [localeService],
+  )
+
   return React.useCallback(
     (key: VisualizerLocaleKey) => {
-      if (localeService && typeof localeService.bind === 'function') {
-        const bound = localeService.bind(VISUALIZER_LOCALE_NS)
+      // `revision` participates in the deps so the returned `t` identity changes on
+      // language/dictionary updates, refreshing downstream memo/effect consumers.
+      void revision
+      if (bound) {
         const resolved = bound(key)
         if (resolved && resolved !== key) return resolved
       }
       return translateVisualizer(key, localeService)
     },
-    [localeService],
+    [bound, localeService, revision],
   )
 }

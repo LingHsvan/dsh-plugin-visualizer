@@ -53,6 +53,122 @@ async function loadClientModulesForTest() {
   return await import(dataUrl)
 }
 
+/**
+ * Bundle `src/client/locales.ts` against a virtual `react` module whose hooks are
+ * served by `globalThis.__visualizerTestHookHost`, so the hook can be exercised
+ * without a DOM renderer.
+ */
+async function loadLocaleModuleForTest() {
+  const result = await esbuild({
+    stdin: {
+      contents: `export * from './src/client/locales.ts';`,
+      resolveDir: rootDir,
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'neutral',
+    plugins: [
+      {
+        name: 'test-virtual-react',
+        setup(pluginBuild) {
+          pluginBuild.onResolve({ filter: /^react$/ }, () => ({
+            path: 'react',
+            namespace: 'test-virtual-react',
+          }))
+          pluginBuild.onLoad({ filter: /.*/, namespace: 'test-virtual-react' }, () => ({
+            contents: `
+              const host = () => {
+                if (!globalThis.__visualizerTestHookHost) {
+                  throw new Error('Missing hook host');
+                }
+                return globalThis.__visualizerTestHookHost;
+              };
+              export const useState = (init) => host().useState(init);
+              export const useEffect = (fn, deps) => host().useEffect(fn, deps);
+              export const useMemo = (fn, deps) => host().useMemo(fn, deps);
+              export const useCallback = (fn, deps) => host().useCallback(fn, deps);
+              export default { useState, useEffect, useMemo, useCallback };
+            `,
+            loader: 'js',
+          }))
+        },
+      },
+    ],
+  })
+
+  const dataUrl = `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text, 'utf8').toString('base64')}`
+  return await import(dataUrl)
+}
+
+/** Minimal hook runtime emulating React's render/effect lifecycle for hook unit tests. */
+function createHookHost() {
+  const cells = []
+  let cursor = 0
+  let pendingEffects = []
+
+  const depsEqual = (prev, next) => {
+    if (!Array.isArray(next) || !Array.isArray(prev)) return false
+    if (prev.length !== next.length) return false
+    for (let i = 0; i < next.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return false
+    }
+    return true
+  }
+
+  const host = {
+    beginRender() {
+      cursor = 0
+      pendingEffects = []
+    },
+    flushEffects() {
+      const queue = pendingEffects
+      pendingEffects = []
+      for (const entry of queue) {
+        const cell = cells[entry.index]
+        if (cell && typeof cell.cleanup === 'function') cell.cleanup()
+        const cleanup = entry.fn()
+        cells[entry.index] = {
+          deps: entry.deps,
+          cleanup: typeof cleanup === 'function' ? cleanup : undefined,
+        }
+      }
+    },
+    useState(init) {
+      const index = cursor++
+      if (index >= cells.length) {
+        cells[index] = { value: typeof init === 'function' ? init() : init }
+      }
+      const cell = cells[index]
+      const setState = (updater) => {
+        cell.value = typeof updater === 'function' ? updater(cell.value) : updater
+      }
+      return [cell.value, setState]
+    },
+    useMemo(fn, deps) {
+      const index = cursor++
+      const cell = cells[index]
+      if (!cell || !depsEqual(cell.deps, deps)) {
+        cells[index] = { value: fn(), deps }
+      }
+      return cells[index].value
+    },
+    useCallback(fn, deps) {
+      return host.useMemo(() => fn, deps)
+    },
+    useEffect(fn, deps) {
+      const index = cursor++
+      const cell = cells[index]
+      if (!cell || !depsEqual(cell.deps, deps)) {
+        pendingEffects.push({ index, fn, deps })
+      }
+    },
+  }
+
+  return host
+}
+
 test('Host guide parser & module mapping match WorkBuddy specification', async () => {
   const hostMod = await import(new URL('../lib/index.js', import.meta.url).href)
   const sections = await hostMod.loadGuideSections()
@@ -1440,4 +1556,178 @@ test('visualizerDefinition projects chat nodes through plugin lifecycle and lega
     }),
     { id: 'call:orphan-call', role: 'update' },
   )
+})
+
+test('Local image proxy enforces the image MIME allowlist and rejects NUL paths', async () => {
+  const clientMod = await loadClientModulesForTest()
+
+  // 1. isAllowedImageMimeType allowlist + normalization
+  assert.ok(clientMod.ALLOWED_IMAGE_MIME_TYPES instanceof Set)
+  for (const allowed of [
+    'image/png',
+    'image/jpeg',
+    'image/gif',
+    'image/webp',
+    'image/avif',
+    'image/bmp',
+    'image/x-icon',
+    'image/vnd.microsoft.icon',
+    'image/svg+xml',
+  ]) {
+    assert.equal(clientMod.isAllowedImageMimeType(allowed), true, `${allowed} must be allowed`)
+  }
+  assert.equal(clientMod.isAllowedImageMimeType('image/svg+xml; charset=utf-8'), true)
+  assert.equal(clientMod.isAllowedImageMimeType('  IMAGE/PNG  '), true)
+  assert.equal(clientMod.isAllowedImageMimeType('image/png;charset=utf-8'), true)
+  for (const denied of [
+    'text/plain',
+    'text/html',
+    'application/octet-stream',
+    'application/json',
+    'text/plain; charset=utf-8',
+    '',
+    'image',
+    'notimage/png',
+  ]) {
+    assert.equal(clientMod.isAllowedImageMimeType(denied), false, `${denied} must be denied`)
+  }
+
+  // 2. resolveLocalAssetPath rejects NUL bytes in the raw ref or resolved path
+  assert.equal(clientMod.resolveLocalAssetPath('./a\0b.png', '/workspace'), null)
+  assert.equal(clientMod.resolveLocalAssetPath('/tmp/evil\0.png'), null)
+  assert.equal(clientMod.resolveLocalAssetPath('file:///tmp/evil\0.png'), null)
+  assert.equal(clientMod.resolveLocalAssetPath('~/pic\0.png', '/workspace', '/home/alice'), null)
+  assert.equal(clientMod.resolveLocalAssetPath('./chart.png', '/work\0space'), null)
+  // Existing resolution behavior must stay intact.
+  assert.equal(
+    clientMod.resolveLocalAssetPath('./figures/chart.png', 'C:\\repo\\sub'),
+    'C:\\repo\\sub\\figures\\chart.png',
+  )
+  assert.equal(clientMod.resolveLocalAssetPath('/tmp/bg.webp'), '/tmp/bg.webp')
+
+  // 3. fetchLocalWorkspaceImages only forwards allowlisted image bytes
+  const originalFetch = globalThis.fetch
+  const makeResponse = (contentType, blobType) => ({
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name) => (name.toLowerCase() === 'content-type' ? contentType : null),
+    },
+    blob: async () => ({
+      type: blobType,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    }),
+  })
+
+  const runCase = async (contentType, blobType) => {
+    const loaded = []
+    globalThis.fetch = async () => makeResponse(contentType, blobType)
+    try {
+      await clientMod.fetchLocalWorkspaceImages('<img src="./chart.png" />', {
+        cwd: '/workspace',
+        signal: new AbortController().signal,
+        onAssetLoaded: (asset) => loaded.push(asset),
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+    return loaded
+  }
+
+  // Allowed types trigger onAssetLoaded with the normalized MIME.
+  const pngLoaded = await runCase('image/png', 'image/png')
+  assert.equal(pngLoaded.length, 1)
+  assert.equal(pngLoaded[0].rawPath, './chart.png')
+  assert.equal(pngLoaded[0].absPath, '/workspace/chart.png')
+  assert.equal(pngLoaded[0].mimeType, 'image/png')
+  assert.equal(pngLoaded[0].buffer.byteLength, 4)
+
+  const svgLoaded = await runCase('image/svg+xml; charset=utf-8', 'image/svg+xml')
+  assert.equal(svgLoaded.length, 1)
+  assert.equal(svgLoaded[0].mimeType, 'image/svg+xml')
+
+  // Header-less response whose blob.type is an allowed image still passes.
+  const blobOnlyLoaded = await runCase(null, 'image/webp')
+  assert.equal(blobOnlyLoaded.length, 1)
+  assert.equal(blobOnlyLoaded[0].mimeType, 'image/webp')
+
+  // Non-image content types are blocked before/after body read; onAssetLoaded never fires.
+  for (const [header, blob] of [
+    ['text/plain', 'text/plain'],
+    ['text/html', 'text/html'],
+    ['application/octet-stream', 'application/octet-stream'],
+    ['text/plain; charset=utf-8', 'text/plain'],
+    [null, ''],
+    ['', ''],
+  ]) {
+    const blocked = await runCase(header, blob)
+    assert.equal(blocked.length, 0, `content-type=${String(header)} blob=${String(blob)} must be blocked`)
+  }
+})
+
+test('useVisualizerTranslator caches bind() and refreshes t identity on locale change', async () => {
+  const localeMod = await loadLocaleModuleForTest()
+  const host = createHookHost()
+  globalThis.__visualizerTestHookHost = host
+
+  try {
+    let active = 'en'
+    const dicts = {
+      en: { 'widget.done': 'Generated visualization' },
+      zh: { 'widget.done': '已生成可视化组件' },
+    }
+    const listeners = new Set()
+    let bindCalls = 0
+    let subscribeCalls = 0
+
+    const localeService = {
+      bind(ns) {
+        bindCalls += 1
+        // Mirrors DSH: a stable per-namespace function reading the latest snapshot/dict.
+        return (key) => (ns === 'visualizer' ? (dicts[active][key] ?? key) : key)
+      },
+      subscribe(listener) {
+        subscribeCalls += 1
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      getSnapshot() {
+        return { active, revision: 0 }
+      },
+    }
+
+    const render = () => {
+      host.beginRender()
+      const t = localeMod.useVisualizerTranslator(localeService)
+      host.flushEffects()
+      return t
+    }
+
+    const t1 = render()
+    assert.equal(bindCalls, 1, 'bind() is called once per render, not per t(key)')
+    assert.equal(subscribeCalls, 1)
+    assert.equal(t1('widget.done'), 'Generated visualization')
+
+    // Repeated t(key) calls must not re-trigger bind().
+    t1('widget.done')
+    t1('widget.done')
+    t1('guide.done')
+    assert.equal(bindCalls, 1)
+
+    // A re-render without a locale change keeps the same bound function and t identity.
+    const t2 = render()
+    assert.equal(t2, t1)
+    assert.equal(bindCalls, 1)
+
+    // Language switch notifies subscribers -> revision bumps -> t identity refreshes.
+    active = 'zh'
+    for (const listener of [...listeners]) listener()
+    const t3 = render()
+    assert.notEqual(t3, t1, 't identity must change after a locale revision bump')
+    assert.equal(t3('widget.done'), '已生成可视化组件')
+    assert.equal(bindCalls, 1, 'bind() stays cached across locale changes')
+    assert.equal(subscribeCalls, 1, 'subscribe effect is not re-registered')
+  } finally {
+    delete globalThis.__visualizerTestHookHost
+  }
 })
