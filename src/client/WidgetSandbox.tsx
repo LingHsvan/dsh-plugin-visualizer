@@ -98,6 +98,7 @@ export function WidgetSandbox(props: WidgetSandboxProps): React.JSX.Element {
       if (data.frameId !== frameId) return
 
       if (data.type === 'widget:ready') {
+        if (readyRef.current) return
         readyRef.current = true
         setIframeReady(true)
 
@@ -158,6 +159,9 @@ export function WidgetSandbox(props: WidgetSandboxProps): React.JSX.Element {
     }
 
     window.addEventListener('message', onMessage)
+    // Re-handshake: if the iframe already booted before this listener was attached
+    // (or its initial `widget:ready` was missed), ask it to announce readiness again.
+    postToIframe({ type: 'widget:ping', frameId })
     const unsubscribeTheme = subscribeHostWidgetTheme((snapshot) => {
       if (!readyRef.current) return
       postToIframe({ type: 'widget:theme', frameId, ...snapshot })
@@ -260,6 +264,9 @@ export function WidgetSandbox(props: WidgetSandboxProps): React.JSX.Element {
         srcDoc={initialSrcdoc}
         scrolling="no"
         style={{ height: `${height}px` }}
+        onLoad={() => {
+          if (!readyRef.current) postToIframe({ type: 'widget:ping', frameId })
+        }}
       />
     </div>
   )

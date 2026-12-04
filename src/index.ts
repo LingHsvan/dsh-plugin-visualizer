@@ -120,7 +120,12 @@ function hasSuccessfulGuideRead(session: SessionLike): boolean {
           readonly name?: unknown
           readonly callId?: unknown
           readonly isError?: unknown
-          readonly message?: { readonly callId?: unknown; readonly isError?: unknown }
+          readonly message?: {
+            readonly source?: { readonly callId?: unknown }
+            readonly toolCallId?: unknown
+            readonly callId?: unknown
+            readonly isError?: unknown
+          }
         }
       | undefined
     if (
@@ -136,11 +141,10 @@ function hasSuccessfulGuideRead(session: SessionLike): boolean {
     }
     if (event.type === 'tool/result') {
       const message = data?.message
-      if (
-        typeof message?.callId === 'string' &&
-        nativeCallIds.has(message.callId) &&
-        message.isError !== true
-      ) {
+      // Real DSH `tool/result` events expose the call id as `message.source.callId`
+      // (plus `message.toolCallId`); legacy/simplified shapes use `message.callId`.
+      const callId = message?.source?.callId ?? message?.toolCallId ?? message?.callId
+      if (typeof callId === 'string' && nativeCallIds.has(callId) && message?.isError !== true) {
         return true
       }
     }

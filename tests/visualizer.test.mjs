@@ -435,19 +435,56 @@ test('Host render_widget enforces a successful visualizer_read_me per session', 
 
   const reloadCases = [
     {
-      name: 'Native successful call is accepted',
+      name: 'Native successful call is accepted (real DSH message.source.callId)',
       accepted: true,
       events: [
         { type: 'tool/call', data: { name: 'visualizer_read_me', callId: 'native-ok' } },
-        { type: 'tool/result', data: { message: { callId: 'native-ok', isError: false } } },
+        {
+          type: 'tool/result',
+          data: {
+            message: {
+              role: 'tool',
+              source: { kind: 'tool', callId: 'native-ok' },
+              toolCallId: 'native-ok',
+              isError: false,
+            },
+          },
+        },
       ],
     },
     {
-      name: 'Native failed call is rejected',
+      name: 'Native failed call is rejected (real DSH message.source.callId)',
       accepted: false,
       events: [
         { type: 'tool/call', data: { name: 'visualizer_read_me', callId: 'native-error' } },
-        { type: 'tool/result', data: { message: { callId: 'native-error', isError: true } } },
+        {
+          type: 'tool/result',
+          data: {
+            message: {
+              role: 'tool',
+              source: { kind: 'tool', callId: 'native-error' },
+              toolCallId: 'native-error',
+              isError: true,
+            },
+          },
+        },
+      ],
+    },
+    {
+      name: 'Native successful call is accepted (message.toolCallId without source)',
+      accepted: true,
+      events: [
+        { type: 'tool/call', data: { name: 'visualizer_read_me', callId: 'tool-call-id-only' } },
+        {
+          type: 'tool/result',
+          data: {
+            message: {
+              role: 'tool',
+              toolCallId: 'tool-call-id-only',
+              isError: false,
+            },
+          },
+        },
       ],
     },
     {
@@ -902,6 +939,23 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
   const bodyClasses = new Set()
   const windowListeners = new Map()
   const dispatchedEvents = []
+  const appendedScripts = []
+  const createdObjectUrls = []
+  const revokedObjectUrls = []
+  let objectUrlSeq = 0
+  let rootHeight = 140
+
+  const makeScriptElement = () => ({
+    type: '',
+    src: '',
+    textContent: null,
+    onload: null,
+    onerror: null,
+    attributes: {},
+    setAttribute(key, value) {
+      this.attributes[key] = value
+    },
+  })
 
   const makeClassList = (set) => ({
     toggle(cls, force) {
@@ -927,7 +981,7 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
   }
 
   const rootEl = {
-    getBoundingClientRect: () => ({ height: 140 }),
+    getBoundingClientRect: () => ({ height: rootHeight }),
     querySelectorAll: () => [],
     innerHTML: '',
   }
@@ -968,8 +1022,12 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
       },
       body: {
         classList: makeClassList(bodyClasses),
-        appendChild() {},
+        appendChild(el) {
+          appendedScripts.push(el)
+          return el
+        },
       },
+      createElement: (tag) => (tag === 'script' ? makeScriptElement() : {}),
       getElementById: (id) => (id === 'root' ? rootEl : null),
     },
     CustomEvent: class CustomEvent {
@@ -986,7 +1044,16 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
       }
     },
     Blob: globalThis.Blob,
-    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    URL: {
+      createObjectURL: (blob) => {
+        const url = `blob:mock-${++objectUrlSeq}`
+        createdObjectUrls.push({ url, blob })
+        return url
+      },
+      revokeObjectURL: (url) => {
+        revokedObjectUrls.push(url)
+      },
+    },
     Map,
     Set,
     Array,
@@ -1059,6 +1126,68 @@ test('Streaming sanitizer, script extractor, local image scanner, theme mapper, 
     type: 'widget:sendPrompt',
     frameId: 'test-frame',
     prompt: 'Explain latency spikes',
+  })
+
+  // Inline <script type="module"> must mount as a Blob URL module (inline modules never fire `load`).
+  const moduleCode = 'import * as d3 from "https://esm.sh/d3@7"; window.__d3 = d3;'
+  const secondCode = 'window.__secondInlineRan = true;'
+  msgHandlers[0]({
+    source: parentWindow,
+    data: {
+      type: 'widget:render',
+      frameId: 'test-frame',
+      mode: 'final',
+      markup: '<div id="chart"></div>',
+      externalScripts: [],
+      inlineScripts: [
+        { kind: 'inline', isModule: true, code: moduleCode },
+        { kind: 'inline', isModule: false, code: secondCode },
+      ],
+    },
+  })
+
+  assert.equal(appendedScripts.length, 1, 'module script must be mounted first')
+  const moduleEl = appendedScripts[0]
+  assert.equal(moduleEl.type, 'module')
+  assert.ok(moduleEl.src.startsWith('blob:'), `expected blob: src, got ${moduleEl.src}`)
+  assert.equal(moduleEl.textContent, null, 'module code must not be written to textContent')
+  assert.equal(createdObjectUrls.length, 1)
+  assert.equal(createdObjectUrls[0].url, moduleEl.src)
+  assert.equal(createdObjectUrls[0].blob.type, 'text/javascript')
+  assert.equal(await createdObjectUrls[0].blob.text(), moduleCode)
+  assert.deepEqual(revokedObjectUrls, [])
+
+  // The execution chain stays suspended until `load` fires (no hang-free shortcut).
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(appendedScripts.length, 1, 'second inline script must not run before module onload')
+
+  rootHeight = 260
+  moduleEl.onload()
+
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(revokedObjectUrls, [moduleEl.src], 'blob URL must be revoked on load')
+  assert.equal(appendedScripts.length, 2, 'second inline script must run after module onload')
+  assert.equal(appendedScripts[1].textContent, secondCode)
+  assert.equal(appendedScripts[1].src, '')
+  const resizeMessages = parentPosted.filter((m) => m.type === 'widget:resize')
+  assert.equal(resizeMessages[resizeMessages.length - 1].height, 260)
+
+  // widget:ping re-handshake only answers trusted parent + matching frameId.
+  const readyCountBeforePing = parentPosted.filter((m) => m.type === 'widget:ready').length
+  msgHandlers[0]({ source: {}, data: { type: 'widget:ping', frameId: 'test-frame' } })
+  msgHandlers[0]({ source: parentWindow, data: { type: 'widget:ping', frameId: 'other-frame' } })
+  assert.equal(
+    parentPosted.filter((m) => m.type === 'widget:ready').length,
+    readyCountBeforePing,
+    'forged source or mismatched frameId must not trigger a widget:ready reply',
+  )
+
+  msgHandlers[0]({ source: parentWindow, data: { type: 'widget:ping', frameId: 'test-frame' } })
+  const readyMessages = parentPosted.filter((m) => m.type === 'widget:ready')
+  assert.equal(readyMessages.length, readyCountBeforePing + 1)
+  assert.deepEqual({ ...readyMessages[readyMessages.length - 1] }, {
+    type: 'widget:ready',
+    frameId: 'test-frame',
   })
 })
 

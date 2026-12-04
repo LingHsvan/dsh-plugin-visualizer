@@ -374,18 +374,30 @@ export function buildWidgetSrcdoc(options: {
     return new Promise(function (resolve) {
       var el = document.createElement('script');
       if (desc.isModule) {
-        el.type = 'module';
-        el.onload = function () { resolve(); };
-        el.onerror = function (err) {
-          console.error('[dsh-plugin-visualizer] Failed module script:', err);
+        // Per HTML spec a dynamically inserted inline <script type="module"> (no src)
+        // never fires a load event, which would hang the execution chain forever.
+        // Materialize the module as a Blob URL module script so load fires normally.
+        var blobUrl = URL.createObjectURL(new Blob([desc.code], { type: 'text/javascript' }));
+        var settled = false;
+        var finish = function () {
+          if (settled) return;
+          settled = true;
+          try { URL.revokeObjectURL(blobUrl); } catch (e) {}
           resolve();
         };
+        el.type = 'module';
+        el.src = blobUrl;
+        el.onload = function () { finish(); };
+        el.onerror = function (err) {
+          console.error('[dsh-plugin-visualizer] Failed module script:', err);
+          finish();
+        };
+        (document.body || document.documentElement).appendChild(el);
+        return;
       }
       el.textContent = desc.code;
       (document.body || document.documentElement).appendChild(el);
-      if (!desc.isModule) {
-        resolve();
-      }
+      resolve();
     });
   }
 
@@ -416,6 +428,11 @@ export function buildWidgetSrcdoc(options: {
     }
 
     if (msg.frameId !== FRAME_ID) return;
+
+    if (msg.type === 'widget:ping') {
+      window.parent.postMessage({ type: 'widget:ready', frameId: FRAME_ID }, '*');
+      return;
+    }
 
     if (msg.type === 'widget:render') {
       if (!rootNode) return;
